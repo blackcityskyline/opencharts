@@ -7,13 +7,22 @@ import {
 } from "react";
 import { ChevronDown, type LucideIcon } from "lucide-react";
 import { cn } from "../../lib/utils.ts";
+
 function menuItems(panel: HTMLDivElement | null): HTMLElement[] {
   if (!panel) return [];
-  return Array.from(panel.querySelectorAll<HTMLElement>('button:not([disabled]), [role="menuitem"]:not([disabled])'));
+  return Array.from(panel.querySelectorAll<HTMLElement>('button:not([disabled]), [role="menuitem"]:not([disabled])')).filter(
+    (item, index, all) => all.indexOf(item) === index,
+  );
 }
 interface ToolbarDropdownProps {
-  label: string; icon?: LucideIcon; menuLabel?: string; align?: "left" | "right";
-  indicatorCount?: number; badge?: ReactNode; className?: string;
+  label: string;
+  icon?: LucideIcon;
+  menuLabel?: string;
+  align?: "left" | "right";
+  indicatorCount?: number;
+  badge?: ReactNode;
+  className?: string;
+  iconOnly?: boolean;
   children: ReactNode | ((close: () => void) => ReactNode);
 }
 /** A top-bar dropdown: click or ArrowDown opens, arrows move, Escape/outside closes. */
@@ -25,6 +34,7 @@ export function ToolbarDropdown({
   indicatorCount,
   badge,
   className,
+  iconOnly = false,
   children,
 }: ToolbarDropdownProps) {
   const [open, setOpen] = useState(false);
@@ -100,15 +110,18 @@ export function ToolbarDropdown({
         }}
         className={cn(
           "flex min-h-7 items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors",
+          iconOnly && "gap-0.5 px-1.5",
           open
             ? "bg-secondary text-foreground"
             : "text-muted-foreground hover:bg-secondary/80 hover:text-foreground",
         )}
       >
         {Icon && <Icon className="h-3.5 w-3.5" />}
-        <span>{label}</span>
+        {!iconOnly && <span>{label}</span>}
         {badge}
-        <ChevronDown className={cn("h-3 w-3 transition-transform", open && "rotate-180")} />
+        {!iconOnly && (
+          <ChevronDown className={cn("h-3 w-3 transition-transform", open && "rotate-180")} />
+        )}
       </button>
       {open && (
         <div
@@ -141,8 +154,14 @@ export function ToolbarDropdown({
   );
 }
 interface MenuButtonProps {
-  label: string; shortcut?: string; icon?: LucideIcon; title?: string;
-  ariaLabel?: string; active?: boolean; disabled?: boolean; onClick: () => void;
+  label: string;
+  shortcut?: string;
+  icon?: LucideIcon;
+  title?: string;
+  ariaLabel?: string;
+  active?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
 }
 /** One row inside a toolbar dropdown, with the shortcut shown on the right. */
 export function MenuButton({

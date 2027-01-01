@@ -252,7 +252,7 @@ describe("Accounts bottom tab visibility (74.4)", () => {
     const labels = screen
       .getAllByRole("button")
       .map((button) => button.textContent?.trim() ?? "");
-    const history = labels.indexOf("Trade History");
+    const history = labels.indexOf("History");
     const accounts = labels.indexOf("Accounts");
     expect(history).toBeGreaterThanOrEqual(0);
     expect(accounts).toBe(history + 1);

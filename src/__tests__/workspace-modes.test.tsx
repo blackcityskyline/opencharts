@@ -4,7 +4,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ReactNode } from "react";
 
 const labLoad = vi.hoisted(() => ({ count: 0 }));
 const journalLoad = vi.hoisted(() => ({ count: 0 }));
@@ -33,7 +32,7 @@ vi.mock("@/pages/trading/SettingsHub", async () => {
   };
 });
 vi.mock("@/pages/trading/ChartToolbar", () => ({
-  ChartToolbar: ({ modeSwitcher }: { modeSwitcher?: ReactNode }) => modeSwitcher ?? null,
+  ChartToolbar: () => null,
 }));
 vi.mock("@/components/ConnectionIndicator", () => ({ useIsFeedConnected: () => true }));
 vi.mock("@/services/queries", () => ({
@@ -105,12 +104,9 @@ function renderPage() {
   );
 }
 
-function activeMode(): string | null {
-  for (const label of ["Trading", "Lab", "Journal", "Settings"]) {
-    const button = screen.getByRole("button", { name: label });
-    if (button.getAttribute("aria-current") === "page") return label;
-  }
-  return null;
+async function switchMode(user: ReturnType<typeof userEvent.setup>, label: string) {
+  await user.click(screen.getByRole("button", { name: /^Mode: / }));
+  await user.click(within(screen.getByRole("menu", { name: "Mode" })).getByRole("menuitem", { name: label }));
 }
 
 beforeEach(() => {
@@ -132,13 +128,14 @@ afterEach(() => {
   window.history.replaceState(null, "", "/");
 });
 
-describe("workspace mode switcher (75.4)", () => {
-  it("keeps Lab, Journal and Settings out of the first load until selected", async () => {
+describe("workspace mode switcher (75.4, 80.1)", () => {
+  it("keeps Lab, Journal and settings out of the first load until selected", async () => {
     expect(labLoad.count).toBe(0);
     expect(journalLoad.count).toBe(0);
     expect(settingsLoad.count).toBe(0);
+    const user = userEvent.setup();
     renderPage();
-    expect(await screen.findByRole("button", { name: "Lab" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Mode: Trading" })).toBeTruthy();
     expect(labLoad.count).toBe(0);
     expect(journalLoad.count).toBe(0);
     expect(settingsLoad.count).toBe(0);
@@ -146,54 +143,53 @@ describe("workspace mode switcher (75.4)", () => {
     expect(source).toMatch(/lazy\(\(\)\s*=>\s*import\("\.\/trading\/LabPanel\.tsx"\)/);
     expect(source).toMatch(/lazy\(\(\)\s*=>\s*import\("\.\/trading\/OcdJournalPanel\.tsx"\)/);
     expect(source).toMatch(/lazy\(\(\)\s*=>\s*import\("\.\/trading\/SettingsHub\.tsx"\)/);
+
+    await user.click(screen.getByRole("button", { name: "Account menu" }));
+    await user.click(within(screen.getByRole("menu", { name: "Account" })).getByRole("menuitem", { name: "Account settings" }));
+    expect(await screen.findByRole("dialog", { name: "Settings" })).toBeTruthy();
+    expect(settingsLoad.count).toBeGreaterThan(0);
   });
 
-  it("switches modes, updates the URL hash and returns from Settings", async () => {
+  it("switches modes through the one mode menu and updates the URL hash", async () => {
     const user = userEvent.setup();
     renderPage();
-    await screen.findByRole("button", { name: "Lab" });
-    expect(activeMode()).toBe("Trading");
-
-    await user.click(screen.getByRole("button", { name: "Lab" }));
+    const trigger = await screen.findByRole("button", { name: "Mode: Trading" });
+    await user.click(trigger);
+    const menu = screen.getByRole("menu", { name: "Mode" });
+    expect(within(menu).getAllByRole("menuitem")).toHaveLength(3);
+    await user.click(within(menu).getByRole("menuitem", { name: "Lab" }));
     expect(await screen.findByText("Lab accounts")).toBeTruthy();
     expect(window.location.hash).toBe("#lab");
-    expect(activeMode()).toBe("Lab");
+    expect(screen.getByRole("button", { name: "Mode: Lab" })).toBeTruthy();
 
-    await user.click(screen.getByRole("button", { name: "Journal" }));
+    await switchMode(user, "Journal");
     expect(await screen.findByText("Journal content")).toBeTruthy();
     expect(window.location.hash).toBe("#journal");
 
-    await user.click(screen.getByRole("button", { name: "Settings" }));
-    const dialog = await screen.findByRole("dialog", { name: "Settings" });
-    expect(window.location.hash).toBe("#settings");
-    await user.click(within(dialog).getByRole("button", { name: "Close" }));
-    await waitFor(() => expect(window.location.hash).toBe("#journal"));
-    expect(await screen.findByText("Journal content")).toBeTruthy();
-
-    await user.click(screen.getByRole("button", { name: "Trading" }));
+    await switchMode(user, "Trading");
     await waitFor(() => expect(window.location.hash).toBe("#trading"));
     expect(screen.queryByText("Journal content")).toBeNull();
-    expect(activeMode()).toBe("Trading");
+    expect(screen.getByRole("button", { name: "Mode: Trading" })).toBeTruthy();
   });
 
   it("opens the mode named by the URL hash", async () => {
     window.history.replaceState(null, "", "/#lab");
     const first = renderPage();
     expect(await screen.findByText("Lab accounts")).toBeTruthy();
-    expect(activeMode()).toBe("Lab");
+    expect(screen.getByRole("button", { name: "Mode: Lab" })).toBeTruthy();
     first.unmount();
 
     window.history.replaceState(null, "", "/#journal");
     renderPage();
     expect(await screen.findByText("Journal content")).toBeTruthy();
-    expect(activeMode()).toBe("Journal");
+    expect(screen.getByRole("button", { name: "Mode: Journal" })).toBeTruthy();
   });
 
   it("remembers the last mode per viewer", async () => {
     useAuthStore.setState({ user: { id: "u1" } as never });
     const user = userEvent.setup();
     const first = renderPage();
-    await user.click(await screen.findByRole("button", { name: "Lab" }));
+    await switchMode(user, "Lab");
     expect(await screen.findByText("Lab accounts")).toBeTruthy();
     expect(window.location.hash).toBe("#lab");
     first.unmount();
@@ -202,35 +198,32 @@ describe("workspace mode switcher (75.4)", () => {
     const again = renderPage();
     expect(await screen.findByText("Lab accounts")).toBeTruthy();
     expect(window.location.hash).toBe("#lab");
-    expect(activeMode()).toBe("Lab");
+    expect(screen.getByRole("button", { name: "Mode: Lab" })).toBeTruthy();
     again.unmount();
 
     useAuthStore.setState({ user: { id: "u2" } as never });
     window.history.replaceState(null, "", "/");
     renderPage();
-    expect(await screen.findByRole("button", { name: "Trading" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Mode: Trading" })).toBeTruthy();
     expect(screen.queryByText("Lab accounts")).toBeNull();
-    expect(activeMode()).toBe("Trading");
   });
 
   it("switches modes with a keyboard shortcut each", async () => {
     renderPage();
-    await screen.findByRole("button", { name: "Lab" });
-    expect(
-      screen.getByRole("button", { name: "Lab" }).getAttribute("aria-keyshortcuts"),
-    ).toBe("Alt+2");
+    const trading = await screen.findByRole("button", { name: "Mode: Trading" });
+    expect(trading.getAttribute("aria-keyshortcuts")).toBe("Alt+1");
     fireEvent.keyDown(window, { key: "2", altKey: true });
     expect(await screen.findByText("Lab accounts")).toBeTruthy();
     expect(window.location.hash).toBe("#lab");
+    expect(screen.getByRole("button", { name: "Mode: Lab" }).getAttribute("aria-keyshortcuts")).toBe("Alt+2");
     fireEvent.keyDown(window, { key: "3", altKey: true });
     expect(await screen.findByText("Journal content")).toBeTruthy();
     expect(window.location.hash).toBe("#journal");
+
     fireEvent.keyDown(window, { key: "4", altKey: true, code: "Digit4" });
-    const dialog = await screen.findByRole("dialog", { name: "Settings" });
-    expect(window.location.hash).toBe("#settings");
-    fireEvent.keyDown(window, { key: "1", altKey: true, code: "Digit1" });
-    expect(window.location.hash).toBe("#settings");
-    await userEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(window.location.hash).toBe("#journal");
+    expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();
+
     fireEvent.keyDown(window, { key: "1", altKey: true, code: "Digit1" });
     await waitFor(() => expect(window.location.hash).toBe("#trading"));
   });
@@ -238,19 +231,17 @@ describe("workspace mode switcher (75.4)", () => {
   it("ignores shortcuts while typing and survives a malformed hash", async () => {
     window.history.replaceState(null, "", "/#%E0%A4%A");
     renderPage();
-    expect(await screen.findByRole("button", { name: "Trading" })).toBeTruthy();
-    expect(activeMode()).toBe("Trading");
+    expect(await screen.findByRole("button", { name: "Mode: Trading" })).toBeTruthy();
     expect(window.location.hash).toBe("#trading");
 
     const input = document.createElement("input");
     document.body.appendChild(input);
     input.focus();
     fireEvent.keyDown(input, { key: "2", altKey: true, code: "Digit2" });
-    expect(activeMode()).toBe("Trading");
+    expect(screen.getByRole("button", { name: "Mode: Trading" })).toBeTruthy();
     input.remove();
   });
 });
-
 
 it("mounts a chart in the Lab workspace", async () => {
   window.history.replaceState(null, "", "/#lab");

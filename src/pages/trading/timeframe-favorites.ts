@@ -57,3 +57,36 @@ export function toggleFavorite(
 ): Timeframe[] {
   return canonical(current.includes(tf) ? current.filter((item) => item !== tf) : [...current, tf]);
 }
+
+/** Last three used intervals shown as chips on row 2 (docs/design/SHELL.md §3). */
+export const RECENT_KEY = "oc_recent_timeframes";
+const RECENT_FALLBACK: readonly Timeframe[] = ["15m", "1h", "4h"];
+
+export function loadRecentTimeframes(): Timeframe[] {
+  const raw = userData.get(RECENT_KEY);
+  if (raw == null) return [...RECENT_FALLBACK];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [...RECENT_FALLBACK];
+  }
+  if (!Array.isArray(parsed)) return [...RECENT_FALLBACK];
+  const unique: Timeframe[] = [];
+  for (const value of parsed) {
+    if (typeof value === "string" && parseInterval(value) != null && !unique.includes(value)) {
+      unique.push(value);
+    }
+    if (unique.length === 3) break;
+  }
+  return unique.length > 0 ? unique : [...RECENT_FALLBACK];
+}
+
+/** Record one used interval at the front, keeping only the last three. */
+export function recordRecentTimeframe(tf: Timeframe): Timeframe[] {
+  if (parseInterval(tf) == null) return loadRecentTimeframes();
+  const current = loadRecentTimeframes();
+  const next = [tf, ...current.filter((item) => item !== tf)].slice(0, 3);
+  userData.set(RECENT_KEY, JSON.stringify(next));
+  return next;
+}

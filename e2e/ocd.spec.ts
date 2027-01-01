@@ -106,6 +106,15 @@ async function closeChartSettings(page: Page): Promise<void> {
   await page.getByRole("dialog", { name: "Settings" }).getByRole("button", { name: "Close" }).click();
 }
 
+async function switchMode(page: Page, label: "Trading" | "Lab" | "Journal"): Promise<void> {
+  const toolbar = page.getByTestId("terminal-toolbar");
+  await toolbar.getByRole("button", { name: /^Mode: / }).click();
+  await page
+    .getByRole("menu", { name: "Mode" })
+    .getByRole("menuitem", { name: label, exact: true })
+    .click();
+}
+
 test.describe.configure({ mode: "serial" });
 
 test("logs in and draws candles from the fixture feed", async ({ page }) => {
@@ -144,7 +153,11 @@ test("manual password login and autofill both sign in", async ({ page }) => {
 
 test("top-bar settings and chart right-click open the same window", async ({ page }) => {
   await login(page);
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Account menu" }).click();
+  await page
+    .getByRole("menu", { name: "Account" })
+    .getByRole("menuitem", { name: "Account settings", exact: true })
+    .click();
   const dialog = page.getByRole("dialog", { name: "Settings" });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByText("Access", { exact: true })).toBeVisible();
@@ -180,7 +193,7 @@ test("adds a source and never shows its secret again", async ({ page }) => {
 
 test("adds an indicator and keeps it across a reload", async ({ page }) => {
   await login(page);
-  const group = page.getByRole("button", { name: "Indicators and templates" });
+  const group = page.getByTestId("topbar-row-2").getByRole("button", { name: "Indicators" });
   const count = async (): Promise<number> =>
     Number((await group.getAttribute("data-indicator-count")) ?? "0");
   const before = await count();
@@ -259,8 +272,7 @@ async function createFixtureAccount(page: Page, label: string): Promise<string> 
 }
 
 async function openLabAccount(page: Page, labId: string): Promise<void> {
-  const modes = page.getByTestId("terminal-toolbar");
-  await modes.getByRole("button", { name: "Lab", exact: true }).click();
+  await switchMode(page, "Lab");
   await expect(page).toHaveURL(/#lab$/);
   const selector = page.getByLabel("Lab account selector");
   await expect(selector).toBeVisible({ timeout: 30_000 });
@@ -368,7 +380,9 @@ test("a trading-off account disables the order button with a reason", async ({ p
   await page.reload();
   await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 60_000 });
 
-  await expect(page.getByText(`Trading is off for ${label}`)).toBeVisible({ timeout: 30_000 });
+  await expect(
+    page.getByTestId("order-form").getByText(`Trading is off for ${label}`),
+  ).toBeVisible({ timeout: 30_000 });
   await expect(
     page.getByTestId("order-form").getByRole("button", { name: /^Buy .* BTCUSD$/i }),
   ).toBeDisabled();
@@ -425,7 +439,7 @@ test("a paper order lands in the journal", async ({ page }) => {
   await page.getByTestId("bottom-panel").getByRole("button", { name: "Journal" }).click();
   // 73.15 keeps paper fills out of the all-accounts default view; an explicit
   // account filter asks for them.
-  await page.getByLabel("Account").selectOption(account.id);
+  await page.getByLabel("Account", { exact: true }).selectOption(account.id);
   await expect(page.locator("table").getByText("EURUSD").first()).toBeVisible({ timeout: 30_000 });
 });
 
@@ -595,7 +609,7 @@ test("a wrong PIN stays on the chart and the right PIN unlocks trading", async (
 
 test("the top bar groups its actions into dropdowns", async ({ page }) => {
   await login(page);
-  const drawing = page.getByRole("button", { name: "Drawing and layers" });
+  const drawing = page.getByRole("button", { name: "Drawing" });
   await drawing.click();
   const drawingMenu = page.getByRole("menu", { name: "Drawing" });
   await expect(drawingMenu).toBeVisible();
@@ -607,52 +621,180 @@ test("the top bar groups its actions into dropdowns", async ({ page }) => {
   await expect(drawingMenu).toHaveCount(0);
   await expect(drawing).toBeFocused();
 
-  const view = page.getByRole("button", { name: "View", exact: true });
-  await view.click();
-  const viewMenu = page.getByRole("menu", { name: "View" });
-  await expect(viewMenu.getByText("Zen")).toBeVisible();
-  await expect(viewMenu.getByText("Fullscreen")).toBeVisible();
-  await expect(viewMenu.getByText("Theme")).toBeVisible();
+  const layout = page.getByRole("button", { name: "Layout and view" });
+  await layout.click();
+  const layoutMenu = page.getByRole("menu", { name: "Layout and view" });
+  await expect(layoutMenu.getByText("Zen")).toBeVisible();
+  await expect(layoutMenu.getByText("Fullscreen")).toBeVisible();
+  await expect(layoutMenu.getByText("Theme")).toBeVisible();
   await page.mouse.click(20, 300);
-  await expect(viewMenu).toHaveCount(0);
+  await expect(layoutMenu).toHaveCount(0);
 
   await page.setViewportSize({ width: 900, height: 900 });
   await expect(page.getByRole("button", { name: "More actions" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "View", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Layout and view" })).toHaveCount(0);
   await page.setViewportSize({ width: 1440, height: 900 });
-  await expect(page.getByRole("button", { name: "View", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Layout and view" })).toBeVisible();
+});
+
+test("the shell is two compact rows at 1360x760 and 1920x1080", async ({ page }) => {
+  await login(page);
+  for (const [width, height] of [
+    [1360, 760],
+    [1920, 1080],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 60_000 });
+    await expect(page.locator('[data-testid^="topbar-row-"]')).toHaveCount(2);
+    const report = await page.evaluate(() => {
+      const visible = (element: HTMLElement) => {
+        const box = element.getBoundingClientRect();
+        const style = getComputedStyle(element);
+        return (
+          box.width > 0 &&
+          box.height > 0 &&
+          style.visibility !== "hidden" &&
+          style.display !== "none"
+        );
+      };
+      const textOf = (element: HTMLElement) =>
+        (element.innerText || element.textContent || "").replace(/\s+/g, " ").trim();
+      const buttons = Array.from(document.querySelectorAll<HTMLElement>("button")).filter(visible);
+      const longLabels = buttons
+        .map((button) => textOf(button))
+        .filter((label) => label.length > 12);
+      const iconButtons = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-testid^="topbar-row-"] button'),
+      ).filter((button) => visible(button) && textOf(button) === "");
+      const missingTips = iconButtons
+        .filter((button) => !button.getAttribute("title") || !button.getAttribute("aria-label"))
+        .map((button) => button.outerHTML.slice(0, 120));
+      return {
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+        longLabels,
+        missingTips,
+      };
+    });
+    expect(report.overflow, `${width}: page horizontal overflow`).toBeLessThanOrEqual(0);
+    expect(report.longLabels, `${width}: visible button labels`).toEqual([]);
+    expect(report.missingTips, `${width}: icon buttons without tooltip/aria-label`).toEqual([]);
+    await page.screenshot({
+      path: `docs/diagnostics/img/80.1-shell-${width}x${height}.png`,
+      fullPage: false,
+    });
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+});
+
+test("the account menu opens every section and the sidebar pins a panel", async ({ page }) => {
+  await login(page);
+  const row1 = page.getByTestId("topbar-row-1");
+  const row2 = page.getByTestId("topbar-row-2");
+  await expect(row1.getByRole("button").last()).toHaveAttribute("aria-label", "Account menu");
+  await expect(row1.getByRole("button", { name: "Settings", exact: true })).toHaveCount(0);
+  await expect(row2.getByRole("button", { name: "Settings", exact: true })).toHaveCount(0);
+
+  for (const [item, heading] of [
+    ["Account settings", "Profile and security"],
+    ["Trading accounts", "Trading accounts"],
+    ["Data sources", "Sources"],
+    ["Connections and tokens", "Tokens"],
+    ["Scripts and agent requests", "Scripts"],
+  ] as const) {
+    await row1.getByRole("button", { name: "Account menu" }).click();
+    await page
+      .getByRole("menu", { name: "Account" })
+      .getByRole("menuitem", { name: item, exact: true })
+      .click();
+    const dialog = page.getByRole("dialog", { name: "Settings" });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.getByRole("heading", { name: heading, exact: true })).toBeVisible();
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await expect(dialog).toHaveCount(0);
+  }
+
+  await row1.getByRole("button", { name: "Account menu" }).click();
+  const account = page.getByRole("menu", { name: "Account" });
+  await expect(account.getByLabel("Mode").locator("option")).toHaveText(["Dark", "Light", "System"]);
+  expect(await account.getByLabel("Color theme").locator("option").count()).toBeGreaterThanOrEqual(4);
+  await account.getByLabel("Mode").selectOption("light");
+  await expect(page.locator("html")).toHaveClass(/\blight\b/);
+  await account.getByLabel("Mode").selectOption("dark");
+  await expect(page.locator("html")).not.toHaveClass(/\blight\b/);
+  await account.getByRole("menuitem", { name: "Keyboard shortcuts", exact: true }).click();
+  const hotkeys = page.getByRole("dialog", { name: "Hotkeys" });
+  await expect(hotkeys).toBeVisible();
+  await hotkeys.getByRole("button", { name: "Close hotkeys" }).click();
+  await expect(hotkeys).toHaveCount(0);
+
+  await row2.getByRole("button", { name: "Replay" }).click();
+  const replay = page.getByRole("menu", { name: "Replay" });
+  await expect(replay.getByRole("menuitem", { name: /Alerts/ })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  await row2.getByRole("button", { name: "Sidebar" }).click();
+  const sidebar = page.getByRole("menu", { name: "Sidebar" });
+  for (const section of ["Tools", "Lists", "News", "Yours", "Trading"]) {
+    await expect(sidebar.getByText(section, { exact: true }).first()).toBeVisible();
+  }
+  const alerts = sidebar.getByRole("menuitem", { name: "Alerts", exact: true });
+  await expect(alerts).toContainText("Alt+Shift+A");
+  await sidebar.getByRole("button", { name: "Pin Watchlist", exact: true }).click();
+  await sidebar.getByRole("menuitem", { name: "Watchlist", exact: true }).click();
+  const panel = page.getByTestId("right-panel");
+  await expect(panel.getByRole("heading", { name: "Watchlist", exact: true })).toBeVisible();
+  await page.mouse.click(500, 300);
+  await expect(panel.getByRole("heading", { name: "Watchlist", exact: true })).toBeVisible();
+
+  await row2.getByRole("button", { name: "Sidebar" }).click();
+  await page
+    .getByRole("menu", { name: "Sidebar" })
+    .getByRole("button", { name: "Unpin Watchlist", exact: true })
+    .click();
+  await page.keyboard.press("Escape");
+  await page.mouse.click(500, 300);
+  await expect(panel.getByRole("heading", { name: "Watchlist", exact: true })).toHaveCount(0);
+  await expect(page.getByTestId("order-form")).toBeVisible();
+
+  await row1.getByRole("button", { name: "Account menu" }).click();
+  await page
+    .getByRole("menu", { name: "Account" })
+    .getByRole("menuitem", { name: "Sign out", exact: true })
+    .click();
+  await expect(page.locator("#ocd-password")).toBeVisible({ timeout: 30_000 });
+  await login(page);
 });
 
 test("the mode switcher changes workspace, hash and survives reload", async ({ page }) => {
   await login(page);
-  const modes = page.getByTestId("terminal-toolbar");
-  for (const name of ["Trading", "Lab", "Journal", "Settings"]) {
-    await expect(modes.getByRole("button", { name, exact: true })).toBeVisible();
+  const toolbar = page.getByTestId("terminal-toolbar");
+  await toolbar.getByRole("button", { name: "Mode: Trading" }).click();
+  const modeMenu = page.getByRole("menu", { name: "Mode" });
+  await expect(modeMenu.getByRole("menuitem")).toHaveCount(3);
+  for (const name of ["Trading", "Lab", "Journal"]) {
+    await expect(modeMenu.getByRole("menuitem", { name, exact: true })).toBeVisible();
   }
-  await modes.getByRole("button", { name: "Lab", exact: true }).click();
+  await expect(modeMenu.getByRole("menuitem", { name: "Settings", exact: true })).toHaveCount(0);
+  await modeMenu.getByRole("menuitem", { name: "Lab", exact: true }).click();
   await expect(page).toHaveURL(/#lab$/);
   await expect(page.getByText(/No lab accounts yet/)).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole("heading", { name: "Experiments" })).toBeVisible();
+  await expect(toolbar.getByRole("button", { name: "Mode: Lab" })).toBeVisible();
   await page.reload();
   await expect(page.getByText(/No lab accounts yet/)).toBeVisible({ timeout: 60_000 });
   await expect(page).toHaveURL(/#lab$/);
 
-  await modes.getByRole("button", { name: "Journal", exact: true }).click();
+  await switchMode(page, "Journal");
   await expect(page).toHaveURL(/#journal$/);
-  await expect(page.getByLabel("Account")).toBeVisible({ timeout: 30_000 });
-  await modes.getByRole("button", { name: "Settings", exact: true }).click();
-  const settings = page.getByRole("dialog", { name: "Settings" });
-  await expect(settings).toBeVisible();
-  await expect(page).toHaveURL(/#settings$/);
-  await settings.getByRole("button", { name: "Close" }).click();
-  await expect(page).toHaveURL(/#journal$/);
+  await expect(page.getByLabel("Account", { exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(toolbar.getByRole("button", { name: "Mode: Journal" })).toBeVisible();
 
-  await modes.getByRole("button", { name: "Trading", exact: true }).click();
+  await switchMode(page, "Trading");
   await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 30_000 });
   await expect(page).toHaveURL(/#trading$/);
   await page.keyboard.press("Alt+2");
   await expect(page).toHaveURL(/#lab$/);
-  await modes.getByRole("button", { name: "Trading", exact: true }).click();
+  await switchMode(page, "Trading");
   await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 30_000 });
 });
 
@@ -689,12 +831,11 @@ test("the Lab workspace has its own accounts, order flow and history", async ({ 
     timeout: 30_000,
   });
 
-  const modes = page.getByTestId("terminal-toolbar");
-  await modes.getByRole("button", { name: "Trading", exact: true }).click();
+  await switchMode(page, "Trading");
   await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 60_000 });
   await expect(page.getByTestId("order-form")).not.toContainText(labLabel);
   const bottom = page.getByTestId("bottom-panel");
-  await bottom.getByRole("button", { name: "Trade History" }).click();
+  await bottom.getByRole("button", { name: "History" }).click();
   await expect(bottom).not.toContainText("GBPUSD");
 });
 

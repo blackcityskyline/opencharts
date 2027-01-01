@@ -421,7 +421,7 @@ export function BottomPanel({
       icon: Clock,
       count: pendingOrders.length,
     },
-    { key: "history", label: "Trade History", icon: History },
+    { key: "history", label: "History", icon: History },
     { key: "accounts", label: "Accounts", icon: Wallet },
     { key: "transactions", label: "Transactions", icon: Wallet },
     {
@@ -531,8 +531,9 @@ export function BottomPanel({
                       }),
                     )
                   }
+                  aria-label="Trading accounts"
                 >
-                  Trading accounts
+                  Accounts
                 </button>
               </>
             ) : (

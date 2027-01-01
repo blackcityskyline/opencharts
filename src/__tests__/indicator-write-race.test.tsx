@@ -257,7 +257,7 @@ describe("an added indicator is never overwritten", () => {
 
       const menu = await screen.findByRole(
         "button",
-        { name: "Indicators and templates" },
+        { name: "Indicators" },
         { timeout: 5_000 },
       );
       const getsBefore = server.gets;

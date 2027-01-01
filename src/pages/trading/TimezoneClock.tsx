@@ -3,6 +3,7 @@ import { Clock } from "lucide-react";
 import { cn } from "../../lib/utils.ts";
 import {
   clockText,
+  clockTime,
   resolveZone,
   searchTimeZones,
   zoneName,
@@ -58,6 +59,7 @@ export function TimezoneClock({ zoneId, onZoneChange }: TimezoneClockProps) {
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-label={`Chart clock ${label}. Choose timezone`}
+        title={label}
         aria-expanded={open}
         className={cn(
           "flex items-center gap-1 rounded border border-border/50 bg-card/80 px-1.5 py-0.5 font-mono tabular-nums text-muted-foreground backdrop-blur-sm hover:text-foreground",
@@ -65,7 +67,7 @@ export function TimezoneClock({ zoneId, onZoneChange }: TimezoneClockProps) {
         )}
       >
         <Clock className="h-3 w-3 shrink-0" />
-        <span data-clock-time>{label}</span>
+        <span data-clock-time>{clockTime(now, timeZone)}</span>
       </button>
 
       {open && (

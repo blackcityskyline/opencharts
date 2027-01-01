@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 import { ChartToolbar, type ChartToolbarProps } from "../pages/trading/ChartToolbar.tsx";
@@ -47,8 +47,9 @@ describe("replay in the top bar", () => {
     const onToggleReplaySetup = vi.fn();
     renderToolbar({ onToggleReplaySetup });
 
-    fireEvent.click(screen.getByRole("button", { name: "Alerts and replay" }));
-    const glyph = screen.getByRole("button", { name: "Replay" });
+    fireEvent.click(screen.getByRole("button", { name: "Replay" }));
+    const menu = screen.getByRole("menu", { name: "Replay" });
+    const glyph = within(menu).getByRole("menuitem", { name: "Replay" });
     expect(glyph.getAttribute("aria-pressed")).toBe("false");
     fireEvent.click(glyph);
     expect(onToggleReplaySetup).toHaveBeenCalledTimes(1);
@@ -59,17 +60,19 @@ describe("replay in the top bar", () => {
 
   it("accents the glyph only while replay is active", () => {
     const { unmount } = renderToolbar({ isReplaying: false });
-    fireEvent.click(screen.getByRole("button", { name: "Alerts and replay" }));
-    expect(screen.getByRole("button", { name: "Replay" }).className).toContain(
-      "text-muted-foreground",
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Replay" }));
+    expect(
+      within(screen.getByRole("menu", { name: "Replay" })).getByRole("menuitem", { name: "Replay" })
+        .className,
+    ).not.toContain("text-primary");
     unmount();
 
     renderToolbar({ isReplaying: true });
-    fireEvent.click(screen.getByRole("button", { name: "Alerts and replay" }));
-    const active = screen.getByRole("button", { name: "Replay" });
+    fireEvent.click(screen.getByRole("button", { name: "Replay" }));
+    const active = within(screen.getByRole("menu", { name: "Replay" })).getByRole("menuitem", {
+      name: "Replay",
+    });
     expect(active.className).toContain("text-primary");
-    expect(active.className).not.toContain("text-muted-foreground");
     expect(active.getAttribute("aria-pressed")).toBe("true");
   });
 });
@@ -104,7 +107,7 @@ describe("intervals and chart tools", () => {
 
   it("renders the grouped toolbar actions in the top bar", () => {
     renderToolbar();
-    for (const name of ["Indicators and templates", "Drawing and layers", "Alerts and replay", "View"]) {
+    for (const name of ["Indicators", "Drawing", "Replay", "Layout and view", "Sidebar"]) {
       expect(screen.getByRole("button", { name })).toBeInTheDocument();
     }
   });
@@ -142,15 +145,21 @@ describe("right-panel buttons", () => {
     renderToolbar({ onRightPanel });
 
     const expected: Array<[string, string]> = [
-      ["Order Panel", "order"],
+      ["Orders panel", "order"],
       ["Depth of Market", "dom"],
+      ["Positions", "positions"],
       ["Watchlist", "watchlist"],
+      ["Alerts", "alerts"],
       ["News", "news"],
+      ["Calendar", "calendar"],
+      ["Accounts", "accounts"],
       ["TradingView Analysis", "tv-analysis"],
     ];
-    for (const [title, panel] of expected) {
-      fireEvent.click(screen.getByRole("button", { name: "View" }));
-      fireEvent.click(screen.getByTitle(title));
+    for (const [label, panel] of expected) {
+      fireEvent.click(screen.getByRole("button", { name: "Sidebar" }));
+      fireEvent.click(
+        within(screen.getByRole("menu", { name: "Sidebar" })).getByRole("menuitem", { name: label }),
+      );
       expect(onRightPanel).toHaveBeenLastCalledWith(panel);
     }
   });
@@ -159,8 +168,12 @@ describe("right-panel buttons", () => {
     const onRightPanel = vi.fn();
     const onToggleRightPanel = vi.fn();
     renderToolbar({ onRightPanel, onToggleRightPanel, showRightPanel: false });
-    fireEvent.click(screen.getByRole("button", { name: "View" }));
-    fireEvent.click(screen.getByTitle("Depth of Market"));
+    fireEvent.click(screen.getByRole("button", { name: "Sidebar" }));
+    fireEvent.click(
+      within(screen.getByRole("menu", { name: "Sidebar" })).getByRole("menuitem", {
+        name: "Depth of Market",
+      }),
+    );
     expect(onRightPanel).toHaveBeenCalledWith("dom");
     expect(onToggleRightPanel).toHaveBeenCalledTimes(1);
   });
@@ -168,12 +181,14 @@ describe("right-panel buttons", () => {
   it("leaves a visible panel alone and toggles it from its own button", () => {
     const onToggleRightPanel = vi.fn();
     renderToolbar({ onToggleRightPanel, showRightPanel: true });
-    fireEvent.click(screen.getByRole("button", { name: "View" }));
-    fireEvent.click(screen.getByTitle("Watchlist"));
+    fireEvent.click(screen.getByRole("button", { name: "Sidebar" }));
+    fireEvent.click(
+      within(screen.getByRole("menu", { name: "Sidebar" })).getByRole("menuitem", { name: "Watchlist" }),
+    );
     expect(onToggleRightPanel).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "View" }));
-    fireEvent.click(screen.getByTitle("Hide side panel"));
+    fireEvent.click(screen.getByRole("button", { name: "Layout and view" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Hide side panel/ }));
     expect(onToggleRightPanel).toHaveBeenCalledTimes(1);
   });
 });

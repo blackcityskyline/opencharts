@@ -37,17 +37,17 @@ describe("clock formatting", () => {
     vi.setSystemTime(at("2026-12-08T11:03:27Z"));
     render(<TimezoneClock zoneId="utc" onZoneChange={() => {}} />);
 
-    expect(screen.getByText("11:03:27 UTC")).toBeInTheDocument();
+    expect(screen.getByText("11:03:27")).toBeInTheDocument();
 
     act(() => {
       vi.advanceTimersByTime(1_000);
     });
-    expect(screen.getByText("11:03:28 UTC")).toBeInTheDocument();
+    expect(screen.getByText("11:03:28")).toBeInTheDocument();
 
     act(() => {
       vi.advanceTimersByTime(59_000);
     });
-    expect(screen.getByText("11:04:27 UTC")).toBeInTheDocument();
+    expect(screen.getByText("11:04:27")).toBeInTheDocument();
   });
 
   it("shows the session offset, not a fixed one, at a DST boundary", () => {

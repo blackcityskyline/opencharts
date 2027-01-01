@@ -7,17 +7,18 @@ import {
   ArrowUpRight,
   Bell,
   CalendarDays,
+  CandlestickChart,
   Circle,
   ClipboardList,
   Clock,
   Crosshair,
   Equal,
   Eye,
-  Gauge,
   History,
   Info,
   Layers,
   Layers3,
+  LayoutGrid,
   LineChart,
   type LucideIcon,
   Magnet,
@@ -32,6 +33,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Pencil,
+  Pin,
   Plus,
   Repeat,
   Ruler,
@@ -44,13 +46,19 @@ import {
   Triangle,
   Type,
 } from "lucide-react";
-import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { useChartPreferences, updateChartPreferences } from "../../hooks/useChartPreferences.ts";
+import { listCommands } from "../../lib/commands.ts";
 import type { IndicatorType } from "../../lib/indicator-plugins/registry.ts";
 import type { IndicatorInstance } from "../../lib/indicator-plugins/types.ts";
 import { cn, formatNumber } from "../../lib/utils.ts";
 import { onKvChange } from "../../ocd/sync.ts";
-import { addCustomInterval, loadCustomIntervals, saveCustomIntervals, CUSTOM_INTERVALS_KEY } from "./custom-intervals.ts";
+import {
+  addCustomInterval,
+  loadCustomIntervals,
+  saveCustomIntervals,
+  CUSTOM_INTERVALS_KEY,
+} from "./custom-intervals.ts";
 import {
   CHART_THEMES,
   type DrawingLine,
@@ -62,24 +70,13 @@ import {
   REPLAY_ENABLED,
   type Timeframe,
 } from "./constants.ts";
-import {
-  FAVORITES_KEY,
-  loadFavorites,
-  saveFavorites,
-  toggleFavorite,
-} from "./timeframe-favorites.ts";
-import { ScrollHint } from "../../components/ScrollHint.tsx";
-import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
-import { getPipDigits, spreadInPips, tickSizeDecimals } from "./utils.ts";
+import { loadFavorites, saveFavorites, toggleFavorite } from "./timeframe-favorites.ts";
+import { loadRecentTimeframes, recordRecentTimeframe } from "./timeframe-favorites.ts";
 import { MenuButton, ToolbarDropdown } from "./toolbar-menu.tsx";
-import { ModeSwitcher } from "./WorkspaceMode.tsx";
-// Menus, the picker and the trading guard are opened from the toolbar; keeping
+import { getPipDigits, spreadInPips, tickSizeDecimals } from "./utils.ts";
+
+// Menus, the picker and the snapshots are opened from the toolbar; keeping
 // them out of the entry chunk is 47.1, the toolbar itself stays eager.
-const TradingLockControl = lazy(() =>
-  import("../../ocd/TradingLockControl.tsx").then((module) => ({
-    default: module.TradingLockControl,
-  })),
-);
 const ChartTemplatesMenu = lazy(() =>
   import("./ChartTemplatesMenu.tsx").then((module) => ({ default: module.ChartTemplatesMenu })),
 );
@@ -92,6 +89,18 @@ const SymbolSearchDialog = lazy(() =>
 const IndicatorMenu = lazy(() =>
   import("./IndicatorMenu.tsx").then((module) => ({ default: module.IndicatorMenu })),
 );
+
+export type ToolbarPanel =
+  | "order"
+  | "dom"
+  | "positions"
+  | "watchlist"
+  | "alerts"
+  | "news"
+  | "tv-analysis"
+  | "calendar"
+  | "accounts";
+
 export interface ChartToolbarProps {
   selectedSymbol: string;
   symbols: Array<{
@@ -102,6 +111,8 @@ export interface ChartToolbarProps {
     baseCurrency?: string;
     quoteCurrency?: string;
     category?: string;
+    source?: string;
+    market?: string;
     isActive?: boolean;
   }>;
   onSymbolChange: (s: string) => void;
@@ -119,9 +130,11 @@ export interface ChartToolbarProps {
   drawings: DrawingLine[];
   onClearDrawings: () => void;
   rightPanel: string;
-  onRightPanel: (p: "order" | "dom" | "positions" | "watchlist" | "alerts" | "news" | "tv-analysis") => void;
+  onRightPanel: (p: ToolbarPanel) => void;
   showRightPanel: boolean;
   onToggleRightPanel: () => void;
+  pinnedPanels?: string[];
+  onTogglePinPanel?: (panel: ToolbarPanel) => void;
   tick?: { bid: number; ask: number; timestamp: number };
   symbolInfo?: {
     tickSize?: number;
@@ -148,8 +161,8 @@ export interface ChartToolbarProps {
   onToggleStayInDrawingMode?: () => void;
   zen?: boolean;
   onToggleZen?: () => void;
-  modeSwitcher?: ReactNode;
   onOpenIndicatorSettings?: (uid: string) => void;
+  onOpenSearch?: () => void;
 }
 const DRAWING_TOOLS = [
   { tool: "horizontal" as const, icon: Minus, label: "Horizontal Line", shortcut: "Alt+H" },
@@ -177,6 +190,24 @@ const CHART_PLUGIN_ITEMS = [
   { id: "tooltip", icon: Info, label: "OHLCV Tooltip" },
   { id: "delta-tooltip", icon: Activity, label: "Delta Tooltip" },
 ] satisfies Array<{ id: string; icon: LucideIcon; label: string }>;
+
+const CHART_TYPES: Array<{ id: string; label: string; icon: LucideIcon }> = [
+  { id: "candlestick", label: "Candlestick", icon: CandlestickChart },
+  { id: "line", label: "Line", icon: LineChart },
+  { id: "area", label: "Area", icon: TrendingUp },
+  { id: "renko", label: "Renko", icon: Square },
+];
+
+interface SidebarItem {
+  key: string;
+  label: string;
+  icon: LucideIcon;
+  shortcut?: string;
+  panel?: ToolbarPanel;
+  active?: boolean;
+  onSelect: () => void;
+}
+
 function useNarrowToolbar(): boolean {
   const [narrow, setNarrow] = useState(
     () => typeof window !== "undefined" && window.innerWidth < 1024,
@@ -188,6 +219,12 @@ function useNarrowToolbar(): boolean {
   }, []);
   return narrow;
 }
+
+function runCommand(id: string): void {
+  const command = listCommands().find((entry) => entry.id === id);
+  if (command && (!command.enabled || command.enabled())) command.run();
+}
+
 export function ChartToolbar({
   selectedSymbol,
   symbols,
@@ -213,6 +250,8 @@ export function ChartToolbar({
   onRightPanel,
   showRightPanel,
   onToggleRightPanel,
+  pinnedPanels = [],
+  onTogglePinPanel,
   activePlugins = [],
   onTogglePlugin,
   onSetIndicators,
@@ -223,19 +262,25 @@ export function ChartToolbar({
   onToggleStayInDrawingMode,
   zen = false,
   onToggleZen,
-  modeSwitcher,
+  onOpenSearch,
 }: ChartToolbarProps) {
   const [showSymbolSearch, setShowSymbolSearch] = useState(false);
   const [favorites, setFavorites] = useState<Timeframe[]>(loadFavorites);
+  const [recent, setRecent] = useState<Timeframe[]>(loadRecentTimeframes);
   const [fullscreen, setFullscreen] = useState(
     () => typeof document !== "undefined" && Boolean(document.fullscreenElement),
   );
-  const { showBidAsk, themeId } = useChartPreferences();
+  const { showBidAsk, themeId, chartType } = useChartPreferences();
   const narrow = useNarrowToolbar();
+  useEffect(() => {
+    const open = () => setShowSymbolSearch(true);
+    window.addEventListener("oc:open-search", open);
+    return () => window.removeEventListener("oc:open-search", open);
+  }, []);
   useEffect(
     () =>
       onKvChange((key) => {
-        if (key === FAVORITES_KEY) setFavorites(loadFavorites());
+        if (key === "oc_favorite_timeframes") setFavorites(loadFavorites());
       }),
     [],
   );
@@ -248,13 +293,14 @@ export function ChartToolbar({
     setFavorites(next);
     saveFavorites(next);
   };
-  const selectTimeframe = (tf: Timeframe) => onTimeframeChange(tf);
+  const selectTimeframe = (tf: Timeframe) => {
+    setRecent(recordRecentTimeframe(tf));
+    onTimeframeChange(tf);
+  };
   const spread = tick
     ? spreadInPips(tick.bid, tick.ask, getPipDigits(symbolInfo, selectedSymbol)).toFixed(1)
     : "--";
-  const pickPanel = (
-    panel: "order" | "dom" | "positions" | "watchlist" | "alerts" | "news" | "tv-analysis",
-  ) => {
+  const pickPanel = (panel: ToolbarPanel) => {
     onRightPanel(panel);
     if (!showRightPanel) onToggleRightPanel();
   };
@@ -362,14 +408,15 @@ export function ChartToolbar({
       ))}
     </>
   );
-  const alertsReplayPanel = (close: () => void) => (
+  const replayPanel = (close: () => void) => (
     <>
       <p className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-        Alerts and replay
+        Replay
       </p>
       {REPLAY_ENABLED && replayAccountId != null && (
         <button
           type="button"
+          role="menuitem"
           aria-label="Replay"
           aria-pressed={replaySetupOpen || isReplaying}
           title="Replay Mode"
@@ -379,7 +426,7 @@ export function ChartToolbar({
           }}
           className={cn(
             "flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs hover:bg-secondary",
-            isReplaying ? "bg-primary/15 text-primary" : "text-muted-foreground",
+            isReplaying ? "bg-primary/15 text-primary" : "text-foreground",
           )}
         >
           <History className="h-3.5 w-3.5" />
@@ -387,48 +434,218 @@ export function ChartToolbar({
           <span className="text-[10px] text-muted-foreground/70">R</span>
         </button>
       )}
-      <MenuButton
-        icon={Bell}
-        label="Alerts"
-        shortcut="Alt+Shift+A"
-        active={showRightPanel && rightPanel === "alerts"}
-        onClick={() => {
-          pickPanel("alerts");
-          close();
-        }}
-      />
-      <p className="px-3 pt-2 text-[10px] text-muted-foreground">
-        Symbol alerts and market replay.
+      <p className="px-3 py-1 text-[10px] text-muted-foreground">
+        Start, date, step and play live on the replay transport.
       </p>
     </>
   );
-  const viewPanel = (close: () => void) => (
+  const sidebarSections: Array<{ title: string; items: SidebarItem[] }> = [
+    {
+      title: "Tools",
+      items: REPLAY_ENABLED
+        ? [
+            {
+              key: "replay",
+              label: "Replay",
+              icon: History,
+              shortcut: "R",
+              active: replaySetupOpen || isReplaying,
+              onSelect: () => onToggleReplaySetup?.(),
+            } satisfies SidebarItem,
+          ]
+        : [],
+    },
+    {
+      title: "Lists",
+      items: [
+        {
+          key: "watchlist",
+          label: "Watchlist",
+          icon: Star,
+          shortcut: "Alt+L",
+          panel: "watchlist",
+          active: showRightPanel && rightPanel === "watchlist",
+          onSelect: () => pickPanel("watchlist"),
+        },
+      ],
+    },
+    {
+      title: "News",
+      items: [
+        {
+          key: "news",
+          label: "News",
+          icon: Newspaper,
+          shortcut: "Alt+N",
+          panel: "news",
+          active: showRightPanel && rightPanel === "news",
+          onSelect: () => pickPanel("news"),
+        },
+        {
+          key: "calendar",
+          label: "Calendar",
+          icon: CalendarDays,
+          shortcut: "Alt+C",
+          panel: "calendar",
+          active: showRightPanel && rightPanel === "calendar",
+          onSelect: () => pickPanel("calendar"),
+        },
+      ],
+    },
+    {
+      title: "Yours",
+      items: [
+        {
+          key: "alerts",
+          label: "Alerts",
+          icon: Bell,
+          shortcut: "Alt+Shift+A",
+          panel: "alerts",
+          active: showRightPanel && rightPanel === "alerts",
+          onSelect: () => pickPanel("alerts"),
+        },
+        {
+          key: "objects",
+          label: "Objects",
+          icon: Layers3,
+          shortcut: "Alt+Shift+O",
+          onSelect: () => window.dispatchEvent(new Event("oc-open-object-tree")),
+        },
+      ],
+    },
+    {
+      title: "Trading",
+      items: [
+        {
+          key: "order",
+          label: "Orders panel",
+          icon: ArrowUpDown,
+          shortcut: "Alt+O",
+          panel: "order",
+          active: showRightPanel && rightPanel === "order",
+          onSelect: () => pickPanel("order"),
+        },
+        {
+          key: "positions",
+          label: "Positions",
+          icon: ClipboardList,
+          shortcut: "Alt+P",
+          panel: "positions",
+          active: showRightPanel && rightPanel === "positions",
+          onSelect: () => pickPanel("positions"),
+        },
+        {
+          key: "accounts",
+          label: "Accounts",
+          icon: Layers,
+          shortcut: "Alt+A",
+          panel: "accounts",
+          active: showRightPanel && rightPanel === "accounts",
+          onSelect: () => pickPanel("accounts"),
+        },
+        {
+          key: "dom",
+          label: "Depth of Market",
+          icon: Activity,
+          shortcut: "Alt+D",
+          panel: "dom",
+          active: showRightPanel && rightPanel === "dom",
+          onSelect: () => pickPanel("dom"),
+        },
+        {
+          key: "tv-analysis",
+          label: "TradingView Analysis",
+          icon: TrendingUp,
+          shortcut: "",
+          panel: "tv-analysis",
+          active: showRightPanel && rightPanel === "tv-analysis",
+          onSelect: () => pickPanel("tv-analysis"),
+        },
+      ],
+    },
+  ];
+  const sidebarPanel = (close: () => void) => (
+    <>
+      {sidebarSections.map((section) =>
+        section.items.length === 0 ? null : (
+          <div key={section.title}>
+            <p className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+              {section.title}
+            </p>
+            {section.items.map((item) => {
+              const Icon = item.icon;
+              const pinned = Boolean(item.panel && pinnedPanels.includes(item.panel));
+              return (
+                <div key={item.key} className="flex items-center">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    aria-label={item.label}
+                    aria-current={item.active ? "true" : undefined}
+                    onClick={() => {
+                      item.onSelect();
+                      close();
+                    }}
+                    className={cn(
+                      "flex min-w-0 flex-1 items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-secondary",
+                      item.active && "bg-primary/15 text-primary",
+                    )}
+                  >
+                    <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span className="flex-1 truncate">{item.label}</span>
+                    {item.shortcut && (
+                      <span className="text-[10px] tabular-nums text-muted-foreground/70">
+                        {item.shortcut}
+                      </span>
+                    )}
+                  </button>
+                  {item.panel && (
+                    <button
+                      type="button"
+                      aria-label={pinned ? `Unpin ${item.label}` : `Pin ${item.label}`}
+                      title={pinned ? `Unpin ${item.label}` : `Pin ${item.label}`}
+                      aria-pressed={pinned}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onTogglePinPanel?.(item.panel!);
+                      }}
+                      className={cn(
+                        "mr-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-secondary",
+                        pinned ? "text-primary" : "text-muted-foreground",
+                      )}
+                    >
+                      <Pin
+                        className="h-3 w-3"
+                        fill={pinned ? "currentColor" : "none"}
+                        aria-hidden="true"
+                      />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ),
+      )}
+    </>
+  );
+  const layoutPanel = (close: () => void) => (
     <>
       <p className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-        Layout
+        Layout grid
       </p>
-      {(
-        [
-          ["Order Panel", ArrowUpDown, "order"],
-          ["Depth of Market", Layers, "dom"],
-          ["Positions", ClipboardList, "positions"],
-          ["Watchlist", Star, "watchlist"],
-          ...(isHyperliquidMode() ? [] : [["News", Newspaper, "news"] as const]),
-          ["TradingView Analysis", Gauge, "tv-analysis"],
-        ] as Array<[string, LucideIcon, "order" | "dom" | "positions" | "watchlist" | "news" | "tv-analysis"]>
-      ).map(([label, icon, panel]) => (
+      {[1, 2, 4, 6, 9, 16].map((count) => (
         <MenuButton
-          key={label}
-          icon={icon}
-          label={label}
-          shortcut="Alt+L"
-          active={showRightPanel && rightPanel === panel}
+          key={count}
+          icon={LayoutGrid}
+          label={`${count} ${count === 1 ? "chart" : "charts"}`}
           onClick={() => {
-            pickPanel(panel);
+            runCommand(`chart.layout.${count}`);
             close();
           }}
         />
       ))}
+      <div className="my-1 border-t border-border" />
       <MenuButton
         icon={showRightPanel ? PanelRightClose : PanelRightOpen}
         label={showRightPanel ? "Hide side panel" : "Show side panel"}
@@ -438,7 +655,6 @@ export function ChartToolbar({
           close();
         }}
       />
-      <div className="my-1 border-t border-border" />
       <MenuButton
         icon={Eye}
         label="Zen"
@@ -467,29 +683,51 @@ export function ChartToolbar({
       </div>
     </>
   );
+  const chartTypeMenu = (close: () => void) => (
+    <>
+      <p className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+        Chart type
+      </p>
+      {CHART_TYPES.map(({ id, label, icon }) => (
+        <MenuButton
+          key={id}
+          icon={icon}
+          label={label}
+          active={(chartType || "candlestick") === id}
+          onClick={() => {
+            updateChartPreferences({ chartType: id === "candlestick" ? "" : id });
+            close();
+          }}
+        />
+      ))}
+    </>
+  );
   return (
-    <ScrollHint
-      wrapperClassName="shrink-0 border-b border-border/40 bg-card"
-      className="flex items-center gap-1 px-2 py-1 text-xs flex-nowrap md:overflow-visible"
-    >
-      {modeSwitcher ?? <ModeSwitcher />}
+    <>
       <div className="relative shrink-0">
         <button
-          onClick={() => setShowSymbolSearch(true)}
-          className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm font-bold tracking-tight hover:bg-secondary"
+          type="button"
+          onClick={() => {
+            if (onOpenSearch) onOpenSearch();
+            else setShowSymbolSearch(true);
+          }}
+          className="flex items-center gap-1.5 rounded-md px-2 py-1 text-sm font-bold tracking-tight hover:bg-secondary"
+          title="Symbol"
         >
           {selectedSymbol}
           <span aria-hidden="true" className="text-[10px] opacity-60">▾</span>
         </button>
-        <Suspense fallback={null}>
-          <SymbolSearchDialog
-            open={showSymbolSearch}
-            symbols={symbols}
-            selectedSymbol={selectedSymbol}
-            onSelect={onSymbolChange}
-            onClose={() => setShowSymbolSearch(false)}
-          />
-        </Suspense>
+        {!onOpenSearch && (
+          <Suspense fallback={null}>
+            <SymbolSearchDialog
+              open={showSymbolSearch}
+              symbols={symbols}
+              selectedSymbol={selectedSymbol}
+              onSelect={onSymbolChange}
+              onClose={() => setShowSymbolSearch(false)}
+            />
+          </Suspense>
+        )}
       </div>
       {tick && showBidAsk && (
         <div className="flex shrink-0 items-center gap-1 border-l border-r border-border px-1.5 md:gap-1.5 md:px-2">
@@ -511,29 +749,36 @@ export function ChartToolbar({
         onSelect={selectTimeframe}
         onToggleFavorite={(tf) => applyFavorites(toggleFavorite(favorites, tf))}
       />
-      {favorites.length > 0 && (
-        <div className="flex min-w-0 items-center gap-0.5 overflow-x-auto no-scrollbar">
-          {favorites.map((tf) => (
-            <button
-              key={tf}
-              onClick={() => selectTimeframe(tf)}
-              title={`Switch to ${tf}`}
-              className={cn(
-                "rounded-md px-2 py-1 text-xs font-medium transition-all",
-                tf === timeframe
-                  ? "bg-primary text-primary-foreground shadow-sm"
-                  : "text-muted-foreground hover:bg-secondary/80 hover:text-foreground",
-              )}
-            >
-              {tf}
-            </button>
-          ))}
-        </div>
-      )}
+      <div className="flex min-w-0 items-center gap-0.5 overflow-x-auto no-scrollbar">
+        {recent.map((tf) => (
+          <button
+            key={tf}
+            onClick={() => selectTimeframe(tf)}
+            title={`Switch to ${tf}`}
+            className={cn(
+              "shrink-0 rounded-md px-2 py-1 text-xs font-medium transition-all",
+              tf === timeframe
+                ? "bg-primary text-primary-foreground shadow-sm"
+                : "text-muted-foreground hover:bg-secondary/80 hover:text-foreground",
+            )}
+          >
+            {tf}
+          </button>
+        ))}
+      </div>
+      <ToolbarDropdown
+        label="Chart type"
+        menuLabel="Chart type"
+        icon={CandlestickChart}
+        iconOnly
+      >
+        {(close) => chartTypeMenu(close)}
+      </ToolbarDropdown>
       <div className="mx-1 h-4 shrink-0 border-l border-border" />
       <ToolbarDropdown
-        label="Indicators and templates"
+        label="Indicators"
         icon={LineChart}
+        iconOnly
         indicatorCount={activeIndicators.length}
         badge={
           activeIndicators.length > 0 ? (
@@ -545,36 +790,42 @@ export function ChartToolbar({
       >
         {() => indicatorPanel()}
       </ToolbarDropdown>
-      <ToolbarDropdown label="Drawing and layers" icon={Pencil}>
+      <ToolbarDropdown label="Drawing" icon={Pencil} iconOnly>
         {(close) => drawingPanel(close)}
       </ToolbarDropdown>
       {!narrow && (
         <>
-          <ToolbarDropdown label="Alerts and replay" icon={Bell}>
-            {(close) => alertsReplayPanel(close)}
+          <ToolbarDropdown label="Replay" icon={History} iconOnly>
+            {(close) => replayPanel(close)}
           </ToolbarDropdown>
-          <ToolbarDropdown label="View" icon={SlidersHorizontal} align="right">
-            {(close) => viewPanel(close)}
+          <ToolbarDropdown
+            label="Layout and view"
+            menuLabel="Layout and view"
+            icon={SlidersHorizontal}
+            iconOnly
+            align="right"
+          >
+            {(close) => layoutPanel(close)}
           </ToolbarDropdown>
         </>
       )}
       {narrow && (
-        <ToolbarDropdown label="More actions" icon={MoreHorizontal} align="right">
+        <ToolbarDropdown label="More actions" icon={MoreHorizontal} iconOnly align="right">
           {(close) => (
             <>
-              {alertsReplayPanel(close)}
+              {replayPanel(close)}
               <div className="my-1 border-t border-border" />
-              {viewPanel(close)}
+              {layoutPanel(close)}
             </>
           )}
         </ToolbarDropdown>
       )}
       <div className="ml-auto flex shrink-0 items-center gap-1">
-        <Suspense fallback={null}>
-          <TradingLockControl variant="topbar" />
-        </Suspense>
+        <ToolbarDropdown label="Sidebar" icon={PanelRightOpen} iconOnly align="right">
+          {(close) => sidebarPanel(close)}
+        </ToolbarDropdown>
       </div>
-    </ScrollHint>
+    </>
   );
 }
 function TimeframeDropdown({
@@ -592,7 +843,48 @@ function TimeframeDropdown({
   const [customs, setCustoms] = useState<Timeframe[]>(loadCustomIntervals);
   const [draftStep, setDraftStep] = useState("1");
   const [draftUnit, setDraftUnit] = useState<IntervalUnit>("min");
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const focusOnOpen = useRef(false);
   const menu = useMemo(() => intervalMenu(customs), [customs]);
+  useEffect(() => {
+    if (!open) return;
+    if (focusOnOpen.current) {
+      focusOnOpen.current = false;
+      menuRef.current?.querySelector<HTMLElement>("button")?.focus();
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      setOpen(false);
+      triggerRef.current?.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open]);
+  const moveFocus = (event: ReactKeyboardEvent, direction: 1 | -1 | "first" | "last") => {
+    const items = Array.from(
+      menuRef.current?.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), select:not([disabled])',
+      ) ?? [],
+    );
+    if (items.length === 0) return;
+    event.preventDefault();
+    const active = items.indexOf(document.activeElement as HTMLElement);
+    const next =
+      direction === "first"
+        ? 0
+        : direction === "last"
+          ? items.length - 1
+          : direction === 1
+            ? active < 0
+              ? 0
+              : (active + 1) % items.length
+            : active <= 0
+              ? items.length - 1
+              : active - 1;
+    items[next]?.focus();
+  };
   useEffect(
     () =>
       onKvChange((key) => {
@@ -613,8 +905,22 @@ function TimeframeDropdown({
   return (
     <div className="relative ml-1 shrink-0">
       <button
+        ref={triggerRef}
         onClick={() => setOpen((value) => !value)}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            if (open) moveFocus(event, event.key === "ArrowDown" ? "first" : "last");
+            else {
+              focusOnOpen.current = true;
+              setOpen(true);
+            }
+          }
+        }}
+        aria-haspopup="menu"
+        aria-expanded={open}
         title="Chart interval"
+        aria-label="Chart interval"
         className={cn(
           "flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors",
           open ? "bg-secondary text-foreground" : "hover:bg-secondary/80 text-muted-foreground hover:text-foreground",
@@ -626,7 +932,18 @@ function TimeframeDropdown({
       {open && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div className="absolute left-0 top-full z-50 mt-1 max-h-[70vh] w-56 overflow-y-auto rounded-lg border border-border bg-card/95 py-1 shadow-2xl backdrop-blur-xl">
+          <div
+            ref={menuRef}
+            role="menu"
+            aria-label="Timeframe"
+            onKeyDown={(event) => {
+              if (event.key === "ArrowDown") moveFocus(event, 1);
+              else if (event.key === "ArrowUp") moveFocus(event, -1);
+              else if (event.key === "Home") moveFocus(event, "first");
+              else if (event.key === "End") moveFocus(event, "last");
+            }}
+            className="absolute left-0 top-full z-50 mt-1 max-h-[70vh] w-56 overflow-y-auto rounded-lg border border-border bg-card/95 py-1 shadow-2xl backdrop-blur-xl"
+          >
             <div className="px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
               Interval
             </div>

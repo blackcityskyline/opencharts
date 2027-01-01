@@ -387,13 +387,14 @@ function GenericOrderPanel({
             type="button"
             variant="outline"
             size="sm"
+            aria-label="Trading accounts"
             onClick={() =>
               window.dispatchEvent(
                 new CustomEvent(OPEN_CHART_SETTINGS, { detail: "accounts", cancelable: true }),
               )
             }
           >
-            Trading accounts
+            Accounts
           </Button>
         </div>
       </div>
@@ -731,6 +732,15 @@ function GenericOrderPanel({
         <Button
           variant={side === "BUY" ? "buy" : "sell"}
           className="w-full"
+          aria-label={
+            isDemo
+              ? "Demo — Trading Disabled"
+              : !isFeedConnected
+                ? "Disconnected — Trading Disabled"
+                : isPending
+                  ? "Placing…"
+                  : `${side === "BUY" ? "Buy" : "Sell"} ${quantity} ${symbol}`
+          }
           onClick={handleSubmit}
           loading={isPending}
           disabled={
@@ -738,12 +748,12 @@ function GenericOrderPanel({
           }
         >
           {isDemo
-            ? "Demo — Trading Disabled"
+            ? "Demo"
             : !isFeedConnected
-              ? "Disconnected — Trading Disabled"
+              ? "Offline"
               : isPending
                 ? "Placing…"
-                : `${side === "BUY" ? "Buy" : "Sell"} ${quantity} ${symbol}`}
+                : `${side === "BUY" ? "Buy" : "Sell"} ${quantity}`}
         </Button>
 
         {(submitError || placeOrder.isError) && (

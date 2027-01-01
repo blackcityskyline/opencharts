@@ -240,7 +240,7 @@ describe("77.1 bottom panel reads the selected broker account", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
     renderPanel();
-    fireEvent.click(screen.getByRole("button", { name: /Trade History/ }));
+    fireEvent.click(screen.getByRole("button", { name: /History/ }));
     await waitFor(() => expect(screen.getByText("GBPUSD")).toBeTruthy());
     fireEvent.click(screen.getByRole("button", { name: /Transactions/ }));
     await waitFor(() => expect(screen.getByText("entry")).toBeTruthy());

@@ -1,8 +1,8 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { safeStorage } from "../lib/safe-storage.ts";
 import type { PlaceOrderInput } from "../services/schemas.ts";
-import { getChartPreferencesFromStorage, updateChartPreferences, type ChartPreferences } from "../hooks/useChartPreferences.ts";
-import type { JournalTabProps } from "./trading/ChartSettingsDialog.tsx";
+import { getChartPreferencesFromStorage, updateChartPreferences } from "../hooks/useChartPreferences.ts";
+import { useAppAppearance } from "../hooks/useAppearance.ts";
 import { useAlertLog } from "../ocd/alerts.ts";
 import { useAuthStore, useTradingStore } from "../services/store.tsx";
 import { readTraderPrefs, writeTraderPrefs } from "../hooks/useTraderPreferences.ts";
@@ -25,7 +25,9 @@ import { hexToHslTriplet } from "./trading/utils.ts";
 import { registerCommand, unregisterCommand } from "../lib/commands.ts";
 import { settingsSync, SETTINGS_BOOTSTRAP } from "../lib/settings-sync.ts";
 import { ListTree, X } from "lucide-react";
-import { ModeSwitcher, useWorkspaceMode, type WorkspaceMode } from "./trading/WorkspaceMode.tsx";
+import { ModeSwitcher, useWorkspaceMode } from "./trading/WorkspaceMode.tsx";
+import { TopBar } from "./trading/TopBar.tsx";
+import type { SettingsSection } from "./trading/SettingsHub.tsx";
 import { LabPositionTradeController } from "./trading/LabPositionTradeController.tsx";
 
 /**
@@ -128,54 +130,12 @@ const TradeJournalPanel = lazy(() =>
 const SettingsHub = lazy(() =>
   import("./trading/SettingsHub.tsx").then((module) => ({ default: module.SettingsHub })),
 );
-const TradingLockControl = lazy(() =>
-  import("../ocd/TradingLockControl.tsx").then((module) => ({
-    default: module.TradingLockControl,
-  })),
+const CalendarPanel = lazy(() =>
+  import("./trading/CalendarPanel.tsx").then((module) => ({ default: module.CalendarPanel })),
 );
-
-function SettingsMode({
-  onClose,
-  selectedSymbol,
-  timeframe,
-  isDark,
-  prefs,
-  activePlugins,
-  onTogglePlugin,
-  hasAccount,
-  journal,
-}: {
-  onClose: () => void;
-  selectedSymbol: string;
-  timeframe: string;
-  isDark: boolean;
-  prefs: ChartPreferences;
-  activePlugins: string[];
-  onTogglePlugin: (id: string) => void;
-  hasAccount: boolean;
-  journal?: JournalTabProps;
-}) {
-  return (
-    <Suspense fallback={null}>
-      <SettingsHub
-        open
-        defaultSection="accounts"
-        onClose={onClose}
-        selectedSymbol={selectedSymbol}
-        timeframe={timeframe}
-        isDark={isDark}
-        prefs={prefs}
-        activePlugins={activePlugins}
-        onTogglePlugin={onTogglePlugin}
-        hasAccount={hasAccount}
-        journal={journal}
-        onTradingChanged={async () => {
-          window.dispatchEvent(new Event("ocd-trading-state-changed"));
-        }}
-      />
-    </Suspense>
-  );
-}
+const AccountsPanel = lazy(() =>
+  import("./trading/AccountsPanel.tsx").then((module) => ({ default: module.AccountsPanel })),
+);
 
 type BottomTab =
   | "positions"
@@ -186,7 +146,16 @@ type BottomTab =
   | "journal"
   | "calendar"
   | "news";
-type RightPanelTab = "order" | "dom" | "positions" | "watchlist" | "alerts" | "news" | "tv-analysis";
+type RightPanelTab =
+  | "order"
+  | "dom"
+  | "positions"
+  | "watchlist"
+  | "alerts"
+  | "news"
+  | "tv-analysis"
+  | "calendar"
+  | "accounts";
 
 interface PanelsDoc {
   bottomTab?: BottomTab;
@@ -194,6 +163,7 @@ interface PanelsDoc {
   showRightPanel?: boolean;
   watchlistOpen?: boolean;
   zen?: boolean;
+  pinnedPanels?: RightPanelTab[];
 }
 
 const PANELS_KEY = "oc_terminal_panels";
@@ -207,12 +177,28 @@ const BOTTOM_TABS: BottomTab[] = [
   "calendar",
   "news",
 ];
-const RIGHT_PANELS: RightPanelTab[] = ["order", "dom", "positions", "watchlist", "alerts", "news", "tv-analysis"];
+const RIGHT_PANELS: RightPanelTab[] = [
+  "order",
+  "dom",
+  "positions",
+  "watchlist",
+  "alerts",
+  "news",
+  "tv-analysis",
+  "calendar",
+  "accounts",
+];
 
 /** A panel layout from anywhere (cache, server doc), validated field by field. */
 function cleanPanels(raw: unknown): PanelsDoc {
   if (!raw || typeof raw !== "object") return {};
   const doc = raw as PanelsDoc;
+  const pinnedPanels = Array.isArray(doc.pinnedPanels)
+    ? doc.pinnedPanels.filter(
+        (panel): panel is RightPanelTab =>
+          typeof panel === "string" && RIGHT_PANELS.includes(panel as RightPanelTab),
+      )
+    : undefined;
   return {
     ...(BOTTOM_TABS.includes(doc.bottomTab as BottomTab) ? { bottomTab: doc.bottomTab } : {}),
     ...(RIGHT_PANELS.includes(doc.rightPanel as RightPanelTab)
@@ -221,6 +207,7 @@ function cleanPanels(raw: unknown): PanelsDoc {
     ...(typeof doc.showRightPanel === "boolean" ? { showRightPanel: doc.showRightPanel } : {}),
     ...(typeof doc.watchlistOpen === "boolean" ? { watchlistOpen: doc.watchlistOpen } : {}),
     ...(typeof doc.zen === "boolean" ? { zen: doc.zen } : {}),
+    ...(pinnedPanels ? { pinnedPanels } : {}),
   };
 }
 
@@ -305,6 +292,7 @@ export function TradingPage() {
     deleteJournal,
   } = useTerminal();
   const viewerId = useAuthStore((s) => s.user?.id);
+  useAppAppearance();
 
   // The chart owns the surface color. A background picked in Chart Settings
   // (or restored from a template) must repaint the panels too, otherwise the
@@ -356,6 +344,12 @@ export function TradingPage() {
   const [showRightPanel, setShowRightPanel] = useState(
     () => readPanelsCache().showRightPanel ?? true,
   );
+  const [pinnedPanels, setPinnedPanels] = useState<RightPanelTab[]>(
+    () => readPanelsCache().pinnedPanels ?? ["order"],
+  );
+  /** The unpinned panel opened on demand; it closes on Esc or an outside click. */
+  const [onDemandPanel, setOnDemandPanel] = useState<RightPanelTab | null>(null);
+  const [settingsSection, setSettingsSection] = useState<SettingsSection | null>(null);
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
   /** 61.2: the watchlist drawer below the desktop breakpoint. */
   const [watchlistOpen, setWatchlistOpen] = useState(
@@ -374,23 +368,66 @@ export function TradingPage() {
   const marketPrice =
     replayCandles?.at(-1)?.close ??
     (tick ? (tick.bid + tick.ask) / 2 : (candles?.at(-1)?.close ?? null));
-  const previousModeRef = useRef<WorkspaceMode>(
-    (() => {
-      const saved = readTraderPrefs(viewerId).workspace_mode;
-      return saved === "lab" || saved === "journal" ? saved : "trading";
-    })(),
-  );
-  useEffect(() => {
-    if (mode !== "settings") previousModeRef.current = mode;
-  }, [mode]);
   const modeSwitcher = <ModeSwitcher mode={mode} onChange={setMode} />;
-  const closeSettings = () =>
-    setMode(previousModeRef.current === "settings" ? "trading" : previousModeRef.current);
+  const openSearch = () => window.dispatchEvent(new Event("oc:open-search"));
+  const pickPanel = (panel: RightPanelTab) => {
+    setRightPanel(panel);
+    setShowRightPanel(true);
+    setOnDemandPanel(pinnedPanels.includes(panel) ? null : panel);
+  };
+  const closeOnDemandPanel = useCallback(() => {
+    setOnDemandPanel(null);
+    if (pinnedPanels.length > 0) setRightPanel(pinnedPanels[0]!);
+    else setShowRightPanel(false);
+  }, [pinnedPanels]);
+  const togglePinPanel = (panel: RightPanelTab) => {
+    const pinned = pinnedPanels.includes(panel);
+    const next = pinned
+      ? pinnedPanels.filter((item) => item !== panel)
+      : [...pinnedPanels, panel];
+    setPinnedPanels(next);
+    if (pinned) {
+      if (showRightPanel && rightPanel === panel) setOnDemandPanel(panel);
+    } else if (onDemandPanel === panel) {
+      setOnDemandPanel(null);
+    }
+  };
+  useEffect(() => {
+    if (!onDemandPanel) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      const target = event.target as Element | null;
+      if (target?.closest('[role="dialog"]')) return;
+      if (target?.closest('[role="menu"]')) return;
+      event.preventDefault();
+      closeOnDemandPanel();
+    };
+    const onPointer = (event: MouseEvent) => {
+      const target = event.target as Element | null;
+      if (target?.closest('[data-testid="right-panel"]')) return;
+      if (target?.closest('[role="menu"]')) return;
+      if (target?.closest('[role="dialog"]')) return;
+      closeOnDemandPanel();
+    };
+    document.addEventListener("mousedown", onPointer);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onPointer);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [onDemandPanel, closeOnDemandPanel]);
 
   // 69.5: persist the panel layout (local cache + account sync), and apply
   // the server's copy once the bootstrap lands. The apply runs once on
   // mount; later writes are this page's own.
-  const panelsDoc: PanelsDoc = { bottomTab, rightPanel, showRightPanel, watchlistOpen, zen };
+  const panelsDoc: PanelsDoc = {
+    bottomTab,
+    rightPanel,
+    showRightPanel,
+    watchlistOpen,
+    zen,
+    pinnedPanels,
+  };
   const panelsDocJson = JSON.stringify(panelsDoc);
   const [panelsBootstrapped, setPanelsBootstrapped] = useState(false);
   useEffect(() => {
@@ -412,6 +449,7 @@ export function TradingPage() {
         if (clean.showRightPanel !== undefined) setShowRightPanel(clean.showRightPanel);
         if (clean.watchlistOpen !== undefined) setWatchlistOpen(clean.watchlistOpen);
         if (clean.zen !== undefined) setZen(clean.zen);
+        if (clean.pinnedPanels) setPinnedPanels(clean.pinnedPanels);
       }),
     [],
   );
@@ -430,6 +468,7 @@ export function TradingPage() {
       if (clean.showRightPanel !== undefined) setShowRightPanel(clean.showRightPanel);
       if (clean.watchlistOpen !== undefined) setWatchlistOpen(clean.watchlistOpen);
       if (clean.zen !== undefined) setZen(clean.zen);
+      if (clean.pinnedPanels) setPinnedPanels(clean.pinnedPanels);
       setPanelsBootstrapped(true);
     });
     return () => {
@@ -553,9 +592,14 @@ export function TradingPage() {
     drawings,
     onClearDrawings: clearDrawings,
     rightPanel,
-    onRightPanel: setRightPanel,
+    onRightPanel: pickPanel,
     showRightPanel,
-    onToggleRightPanel: () => setShowRightPanel((v) => !v),
+    onToggleRightPanel: () => {
+      setShowRightPanel((v) => !v);
+      setOnDemandPanel(null);
+    },
+    pinnedPanels,
+    onTogglePinPanel: (panel) => togglePinPanel(panel as RightPanelTab),
     tick,
     symbolInfo,
     isReplaying,
@@ -577,21 +621,50 @@ export function TradingPage() {
       updateChartPreferences({ stayInDrawingMode: !chartPrefs.stayInDrawingMode }),
     zen,
     onToggleZen: () => setZen((value) => !value),
-    modeSwitcher,
   };
+
+  const settingsHub = settingsSection ? (
+    <Suspense fallback={null}>
+      <SettingsHub
+        open
+        initialSection={settingsSection}
+        onClose={() => setSettingsSection(null)}
+        selectedSymbol={selectedSymbol}
+        timeframe={timeframe}
+        isDark={isDark}
+        prefs={chartPrefs}
+        activePlugins={activePlugins}
+        onTogglePlugin={handleTogglePlugin}
+        hasAccount={Boolean(account)}
+        journal={{
+          symbol: selectedSymbol,
+          candles: replayCandles ?? candles ?? [],
+          drawings,
+          indicators: activeIndicators,
+        }}
+        onTradingChanged={async () => {
+          window.dispatchEvent(new Event("ocd-trading-state-changed"));
+        }}
+      />
+    </Suspense>
+  ) : null;
 
   if (mode === "lab" || mode === "journal") {
     return (
       <div className="flex flex-col h-full overflow-hidden bg-background">
         <UiBridge />
-        <div className="shrink-0" data-testid="terminal-toolbar">
-          <div className="flex items-center justify-between gap-2 border-b border-border/40 bg-card px-2 py-1 text-xs">
-            {modeSwitcher}
-            <Suspense fallback={null}>
-              <TradingLockControl variant="topbar" />
-            </Suspense>
+        {!zen && chartPrefs.showHeader && (
+          <div className="shrink-0" data-testid="terminal-toolbar">
+            <TopBar
+              modeSwitcher={modeSwitcher}
+              onOpenSearch={openSearch}
+              onOpenNotifications={() => pickPanel("alerts")}
+              onOpenSettings={setSettingsSection}
+            >
+              <ChartToolbar {...toolbarProps} />
+            </TopBar>
           </div>
-        </div>
+        )}
         <div className="min-h-0 flex-1 overflow-hidden" data-testid={`workspace-${mode}`}>
           {mode === "lab" ? (
             import.meta.env.VITE_OCD === "1" ? (
@@ -700,6 +773,7 @@ export function TradingPage() {
             </div>
           )}
         </div>
+        {settingsHub}
       </div>
     );
   }
@@ -734,10 +808,17 @@ export function TradingPage() {
         </button>
       </div>
 
-      {/* ── Top Toolbar ──────────────────────────────────── */}
+      {/* ── Top Toolbar: two rows (docs/design/SHELL.md §2-3) ── */}
       {!zen && chartPrefs.showHeader && (
         <div className="shrink-0" data-testid="terminal-toolbar">
-          <ChartToolbar {...toolbarProps} />
+          <TopBar
+            modeSwitcher={modeSwitcher}
+            onOpenSearch={openSearch}
+            onOpenNotifications={() => pickPanel("alerts")}
+            onOpenSettings={setSettingsSection}
+          >
+            <ChartToolbar {...toolbarProps} />
+          </TopBar>
         </div>
       )}
 
@@ -958,6 +1039,20 @@ export function TradingPage() {
                 </Suspense>
               </div>
             )}
+            {rightPanel === "calendar" && (
+              <div className="flex-1 overflow-y-auto">
+                <Suspense fallback={<PanelSkeleton />}>
+                  <CalendarPanel symbol={selectedSymbol} />
+                </Suspense>
+              </div>
+            )}
+            {rightPanel === "accounts" && (
+              <div className="flex-1 overflow-y-auto">
+                <Suspense fallback={<PanelSkeleton />}>
+                  <AccountsPanel />
+                </Suspense>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -1074,24 +1169,7 @@ export function TradingPage() {
           </Suspense>
         );
       })()}
-      {mode === "settings" && (
-        <SettingsMode
-          onClose={closeSettings}
-          selectedSymbol={selectedSymbol}
-          timeframe={timeframe}
-          isDark={isDark}
-          prefs={chartPrefs}
-          activePlugins={activePlugins}
-          onTogglePlugin={handleTogglePlugin}
-          hasAccount={Boolean(account)}
-          journal={{
-            symbol: selectedSymbol,
-            candles: replayCandles ?? candles ?? [],
-            drawings,
-            indicators: activeIndicators,
-          }}
-        />
-      )}
+      {settingsHub}
     </div>
   );
 }

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tradingStore, type TradingState } from "@/lib/trading-store";
 import { OrderPanel } from "@/pages/trading/OrderPanel";
 import { ChartToolbar, type ChartToolbarProps } from "@/pages/trading/ChartToolbar";
+import { TopBar } from "@/pages/trading/TopBar";
 import { setAuth } from "@/ocd/auth";
 
 const TICK = { bid: 1.1, ask: 1.1002, timestamp: 1 };
@@ -228,26 +229,34 @@ describe("trading lock in the order panel (75.2)", () => {
     expect(server.killSwitch).toBe(false);
   });
 
-  it("keeps lock text out of the top bar and shows a red kill glyph there", async () => {
+  it("keeps lock text out of the top bar and shows the lock and kill glyph there", async () => {
     const server = installServer();
-    render(<ChartToolbar {...toolbarProps()} />);
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Trading unlocked" })).toBeNull(),
+    const view = render(
+      <TopBar modeSwitcher={null}>
+        <ChartToolbar {...toolbarProps()} />
+      </TopBar>,
     );
+    const glyph = await view.findByRole("button", { name: "Trading unlocked" });
+    expect(glyph.getAttribute("data-glyph")).toBe("lock-open");
+    expect(glyph.textContent?.trim()).toBe("");
     expect(screen.queryByText(/Trading (un)?locked/)).toBeNull();
     expect(document.querySelector('[data-testid="terminal-toolbar"]')).toBeNull();
     expect(screen.queryByRole("button", { name: "Kill switch on" })).toBeNull();
+    view.unmount();
 
     server.killSwitch = true;
     server.unlocked = false;
-    const view = render(<ChartToolbar {...toolbarProps()} />);
-    const glyph = await view.findByRole("button", { name: "Kill switch on" });
-    expect(glyph.className).toContain("text-destructive");
-    expect(glyph.getAttribute("data-glyph")).toBe("octagon-x");
+    const killed = render(
+      <TopBar modeSwitcher={null}>
+        <ChartToolbar {...toolbarProps()} />
+      </TopBar>,
+    );
+    const killGlyph = await killed.findByRole("button", { name: "Kill switch on" });
+    expect(killGlyph.className).toContain("text-destructive");
+    expect(killGlyph.getAttribute("data-glyph")).toBe("octagon-x");
     const user = userEvent.setup();
-    await user.click(glyph);
+    await user.click(killGlyph);
     const menu = await screen.findByRole("menu");
-    expect(within(menu).getByRole("menuitem", { name: "Lock now" })).toBeTruthy();
-    expect(within(menu).getByRole("menuitem", { name: "Kill switch" })).toBeTruthy();
+    expect(within(menu).getByRole("menuitem", { name: "Unlock with PIN" })).toBeTruthy();
   });
 });

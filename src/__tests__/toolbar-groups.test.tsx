@@ -191,13 +191,13 @@ describe("top bar dropdown groups (75.3)", () => {
     direct.unmount();
 
     const indicators = renderToolbar({ activeIndicators: [indicator] });
-    await user.click(screen.getByRole("button", { name: "Indicators and templates" }));
+    await user.click(screen.getByRole("button", { name: "Indicators" }));
     await screen.findByTitle("Chart layout templates");
     await screen.findByTitle("Settings");
     await screen.findByTitle("Remove");
     for (const label of OLD_CHART_TOOLBAR_ACTIONS.filter((a) => SURFACE[a] === "indicators")) {
       if (label === "Indicators") {
-        expect(screen.getByRole("button", { name: "Indicators and templates" })).toBeTruthy();
+        expect(screen.getByRole("button", { name: "Indicators" })).toBeTruthy();
       } else if (label === "Chart layout templates") {
         expect(screen.getByTitle("Chart layout templates")).toBeTruthy();
       } else if (label === "Set name") {
@@ -211,24 +211,41 @@ describe("top bar dropdown groups (75.3)", () => {
     indicators.unmount();
 
     const drawing = renderToolbar();
-    await user.click(screen.getByRole("button", { name: "Drawing and layers" }));
+    await user.click(screen.getByRole("button", { name: "Drawing" }));
     for (const label of OLD_CHART_TOOLBAR_ACTIONS.filter((a) => SURFACE[a] === "drawing")) {
       expect(screen.getByText(label)).toBeTruthy();
     }
     drawing.unmount();
 
     const alerts = renderToolbar();
-    await user.click(screen.getByRole("button", { name: "Alerts and replay" }));
-    expect(screen.getByRole("button", { name: "Replay" })).toBeTruthy();
-    expect(screen.getByTitle("Replay Mode")).toBeTruthy();
-    expect(screen.getByTitle("Alerts")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Replay" }));
+    const replayMenu = screen.getByRole("menu", { name: "Replay" });
+    expect(within(replayMenu).getByRole("menuitem", { name: "Replay" })).toBeTruthy();
+    expect(within(replayMenu).getByTitle("Replay Mode")).toBeTruthy();
+    expect(within(replayMenu).queryByRole("menuitem", { name: /Alerts/ })).toBeNull();
     alerts.unmount();
 
-    const view = renderToolbar();
-    await user.click(screen.getByRole("button", { name: "View" }));
-    for (const label of ["Order Panel", "Depth of Market", "Positions", "Watchlist", "News", "TradingView Analysis"]) {
-      expect(screen.getByTitle(label)).toBeTruthy();
+    const panels = renderToolbar();
+    await user.click(screen.getByRole("button", { name: "Sidebar" }));
+    const sidebar = screen.getByRole("menu", { name: "Sidebar" });
+    for (const label of [
+      "Orders panel",
+      "Depth of Market",
+      "Positions",
+      "Watchlist",
+      "Alerts",
+      "News",
+      "Calendar",
+      "Accounts",
+      "TradingView Analysis",
+      "Objects",
+    ]) {
+      expect(within(sidebar).getByRole("menuitem", { name: label })).toBeTruthy();
     }
+    panels.unmount();
+
+    const view = renderToolbar();
+    await user.click(screen.getByRole("button", { name: "Layout and view" }));
     const snapshot = await screen.findByRole("button", { name: "Chart snapshot" });
     expect(snapshot).toBeTruthy();
     expect(screen.getByText("Zen")).toBeTruthy();
@@ -244,12 +261,12 @@ describe("top bar dropdown groups (75.3)", () => {
   it("opens on click, closes on Escape and on outside click", async () => {
     const user = userEvent.setup();
     renderToolbar();
-    await user.click(screen.getByRole("button", { name: "Drawing and layers" }));
+    await user.click(screen.getByRole("button", { name: "Drawing" }));
     expect(screen.getByRole("menu", { name: "Drawing" })).toBeTruthy();
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("menu", { name: "Drawing" })).toBeNull();
 
-    await user.click(screen.getByRole("button", { name: "Drawing and layers" }));
+    await user.click(screen.getByRole("button", { name: "Drawing" }));
     expect(screen.getByRole("menu", { name: "Drawing" })).toBeTruthy();
     fireEvent.mouseDown(document.body);
     expect(screen.queryByRole("menu", { name: "Drawing" })).toBeNull();
@@ -258,7 +275,7 @@ describe("top bar dropdown groups (75.3)", () => {
   it("is keyboard operable: open, move, activate and close", () => {
     const onDrawingTool = vi.fn();
     renderToolbar({ onDrawingTool });
-    const trigger = screen.getByRole("button", { name: "Drawing and layers" });
+    const trigger = screen.getByRole("button", { name: "Drawing" });
     trigger.focus();
     fireEvent.keyDown(trigger, { key: "ArrowDown" });
     const menu = screen.getByRole("menu", { name: "Drawing" });
@@ -279,11 +296,11 @@ describe("top bar dropdown groups (75.3)", () => {
   it("shows shortcuts beside menu items and keeps old hotkeys wired", async () => {
     const user = userEvent.setup();
     renderToolbar();
-    await user.click(screen.getByRole("button", { name: "Drawing and layers" }));
+    await user.click(screen.getByRole("button", { name: "Drawing" }));
     expect(screen.getByText("Alt+H")).toBeTruthy();
     expect(screen.getByText("Alt+T")).toBeTruthy();
     fireEvent.keyDown(window, { key: "Escape" });
-    await user.click(screen.getByRole("button", { name: "View" }));
+    await user.click(screen.getByRole("button", { name: "Layout and view" }));
     expect(screen.getByText("Shift+Z")).toBeTruthy();
   });
 
@@ -291,15 +308,14 @@ describe("top bar dropdown groups (75.3)", () => {
     const user = userEvent.setup();
     setWindowWidth(900);
     renderToolbar();
-    expect(screen.getByRole("button", { name: "Indicators and templates" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Drawing and layers" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Alerts and replay" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "View" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Indicators" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Drawing" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Replay" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Layout and view" })).toBeNull();
     const overflow = screen.getByRole("button", { name: "More actions" });
     await user.click(overflow);
     const menu = screen.getByRole("menu", { name: "More actions" });
-    expect(within(menu).getByRole("button", { name: "Replay" })).toBeTruthy();
-    expect(within(menu).getByTitle("Order Panel")).toBeTruthy();
+    expect(within(menu).getByRole("menuitem", { name: "Replay" })).toBeTruthy();
     expect(within(menu).getByText("Zen")).toBeTruthy();
   });
 });

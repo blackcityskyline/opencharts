@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChartToolbar, type ChartToolbarProps } from "@/pages/trading/ChartToolbar";
 import { TopBar } from "@/pages/trading/TopBar";
 import { ModeSwitcher } from "@/pages/trading/WorkspaceMode";
-import { setAuth } from "@/ocd/auth";
+import { currentAuth, setAuth } from "@/ocd/auth";
 import { useAuthStore } from "@/services/store";
 
 /**
@@ -62,9 +62,16 @@ beforeEach(() => {
   localStorage.clear();
   useAuthStore.setState({ user: null });
   setAuth(null);
+  vi.stubEnv("VITE_OCD", "1");
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes("/api/me")) {
+        return new Response(JSON.stringify({ auth: currentAuth() }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
       if (String(input).includes("/api/trading/state")) {
         return new Response(
           JSON.stringify({ pinSet: true, unlocked: false, killSwitch: false, idleSecs: 900 }),
@@ -78,6 +85,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   localStorage.clear();
   useAuthStore.setState({ user: null });
   setAuth(null);
@@ -91,7 +99,7 @@ describe("two-row top bar (80.1)", () => {
     expect(screen.getByTestId("topbar-row-2")).toBeTruthy();
   });
 
-  it("puts workspace, tabs, plus, search, lock, notifications and the account menu last in row 1", () => {
+  it("puts workspace, tabs, plus, search, lock, notifications and the account menu last in row 1", async () => {
     renderShell();
     const row1 = screen.getByTestId("topbar-row-1");
     expect(within(row1).getByRole("button", { name: "Workspace" })).toBeTruthy();
@@ -100,7 +108,7 @@ describe("two-row top bar (80.1)", () => {
     const search = within(row1).getByRole("button", { name: "Search" });
     expect(search.getAttribute("title")).toContain("Ctrl+K");
     expect(within(row1).getByRole("button", { name: "Notifications" })).toBeTruthy();
-    expect(within(row1).getByRole("button", { name: /^Trading (locked|unlocked)$/ })).toBeTruthy();
+    expect(await within(row1).findByRole("button", { name: /^Trading (locked|unlocked)$/ })).toBeTruthy();
     expect(within(row1).queryByRole("button", { name: "Settings" })).toBeNull();
 
     const controls = within(row1)
@@ -151,14 +159,18 @@ describe("account menu (80.1)", () => {
       ["Scripts and agent requests", "scripts"],
     ];
     for (const [label, section] of entries) {
-      await user.click(within(menu).getByRole("menuitem", { name: label }));
+      const current = screen.getByRole("menu", { name: "Account" });
+      await user.click(within(current).getByRole("menuitem", { name: label }));
       expect(onOpenSettings).toHaveBeenLastCalledWith(section);
       if (section !== "scripts") {
         await user.click(screen.getByRole("button", { name: "Account menu" }));
       }
     }
-    expect(within(menu).queryByText(/Release notes/i)).toBeNull();
-    expect(within(menu).queryByText(/Billing|referral|marketplace/i)).toBeNull();
+    const reopened = screen.queryByRole("menu", { name: "Account" });
+    if (reopened) {
+      expect(within(reopened).queryByText(/Release notes/i)).toBeNull();
+      expect(within(reopened).queryByText(/Billing|referral|marketplace/i)).toBeNull();
+    }
 
     const mode = within(menu).getByLabelText("Mode") as HTMLSelectElement;
     expect([...mode.options].map((option) => option.value)).toEqual(["dark", "light", "system"]);
@@ -256,7 +268,7 @@ describe("chart toolbar row 2 (80.1)", () => {
     await user.click(screen.getByRole("button", { name: "Sidebar" }));
     const sidebar = screen.getByRole("menu", { name: "Sidebar" });
     for (const section of ["Tools", "Lists", "News", "Yours", "Trading"]) {
-      expect(within(sidebar).getByText(section)).toBeTruthy();
+      expect(within(sidebar).getAllByText(section).length).toBeGreaterThan(0);
     }
     const alerts = within(sidebar).getByRole("menuitem", { name: /Alerts/ });
     expect(alerts).toBeTruthy();

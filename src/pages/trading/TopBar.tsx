@@ -1,0 +1,462 @@
+import {
+  Bell,
+  ChevronDown,
+  Code2,
+  Database,
+  KeyRound,
+  Keyboard,
+  Layers,
+  LogOut,
+  Plus,
+  Search,
+  Settings,
+  User,
+} from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { cn } from "../../lib/utils.ts";
+import { CHART_THEMES } from "./constants.ts";
+import { useChartPreferences, updateChartPreferences } from "../../hooks/useChartPreferences.ts";
+import {
+  appModeFromStorage,
+  setAppMode,
+  type AppMode,
+} from "../../hooks/useAppearance.ts";
+import { useAuthStore } from "../../services/store.tsx";
+import { clearSessionLocalState } from "../../ocd/session.ts";
+import { refreshAuth, useOcdAuth } from "../../ocd/auth.ts";
+import { TradingLockControl } from "../../ocd/TradingLockControl.tsx";
+import { OPEN_HOTKEYS } from "../../components/HotkeyEditor.tsx";
+import type { SettingsSection } from "./SettingsHub.tsx";
+
+type MenuEntry = {
+  label: string;
+  section: SettingsSection;
+  icon: typeof User;
+};
+
+const MENU_ENTRIES: MenuEntry[] = [
+  { label: "Account settings", section: "account", icon: Settings },
+  { label: "Trading accounts", section: "accounts", icon: Layers },
+  { label: "Data sources", section: "sources", icon: Database },
+  { label: "Connections and tokens", section: "tokens", icon: KeyRound },
+  { label: "Scripts and agent requests", section: "scripts", icon: Code2 },
+];
+
+function sessionLabel(auth: ReturnType<typeof useOcdAuth>): string {
+  if (auth === "session") return "Password session";
+  if (auth === "network") return "Open network";
+  if (auth === "token") return "Token session";
+  return "Signed in";
+}
+
+function menuItemsOf(panel: HTMLElement | null): HTMLElement[] {
+  if (!panel) return [];
+  return Array.from(
+    panel.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), [role="menuitem"]:not([disabled])',
+    ),
+  ).filter((item, index, all) => all.indexOf(item) === index);
+}
+
+interface DropdownShellProps {
+  label: string;
+  menuLabel: string;
+  trigger: ReactNode;
+  children: (close: () => void) => ReactNode;
+  align?: "left" | "right";
+  triggerClassName?: string;
+  menuClassName?: string;
+}
+
+/** Shared keyboard-operable dropdown shell for row 1 menus. */
+function DropdownShell({
+  label,
+  menuLabel,
+  trigger,
+  children,
+  align = "left",
+  triggerClassName,
+  menuClassName,
+}: DropdownShellProps) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const focusOnOpen = useRef(false);
+  const close = (refocus = false) => {
+    setOpen(false);
+    if (refocus) triggerRef.current?.focus();
+  };
+  useEffect(() => {
+    if (!open) return;
+    if (focusOnOpen.current) {
+      focusOnOpen.current = false;
+      menuItemsOf(panelRef.current)[0]?.focus();
+    }
+    const onPointer = (event: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(event.target as Node)) close();
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        close(true);
+      }
+    };
+    document.addEventListener("mousedown", onPointer);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onPointer);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+  const move = (event: React.KeyboardEvent, direction: 1 | -1 | "first" | "last") => {
+    const items = menuItemsOf(panelRef.current);
+    if (items.length === 0) return;
+    event.preventDefault();
+    const active = items.indexOf(document.activeElement as HTMLElement);
+    let next = 0;
+    if (direction === "first") next = 0;
+    else if (direction === "last") next = items.length - 1;
+    else if (direction === 1) next = active < 0 ? 0 : (active + 1) % items.length;
+    else next = active <= 0 ? items.length - 1 : active - 1;
+    items[next]?.focus();
+  };
+  const openWith = (focusFirst: boolean) => {
+    focusOnOpen.current = focusFirst;
+    setOpen(true);
+  };
+  return (
+    <div ref={rootRef} className="relative shrink-0">
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-label={label}
+        title={label}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        onClick={() => (open ? close() : openWith(false))}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown") {
+            event.preventDefault();
+            if (open) move(event, "first");
+            else openWith(true);
+          } else if (event.key === "ArrowUp") {
+            event.preventDefault();
+            if (open) move(event, "last");
+            else openWith(true);
+          }
+        }}
+        className={cn(
+          "flex min-h-7 items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors",
+          open
+            ? "bg-secondary text-foreground"
+            : "text-muted-foreground hover:bg-secondary/80 hover:text-foreground",
+          triggerClassName,
+        )}
+      >
+        {trigger}
+      </button>
+      {open && (
+        <div
+          ref={panelRef}
+          role="menu"
+          aria-label={menuLabel}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowDown") move(event, 1);
+            else if (event.key === "ArrowUp") move(event, -1);
+            else if (event.key === "Home") move(event, "first");
+            else if (event.key === "End") move(event, "last");
+            else if (event.key === "Enter" || event.key === " ") {
+              const active = document.activeElement as HTMLElement | null;
+              if (active && panelRef.current?.contains(active) && active.tagName === "BUTTON") {
+                event.preventDefault();
+                active.click();
+              }
+            }
+          }}
+          className={cn(
+            "absolute top-full z-[90] mt-1 max-h-[75vh] min-w-56 overflow-y-auto rounded-lg border border-border bg-card py-1 text-xs shadow-2xl",
+            align === "right" ? "right-0" : "left-0",
+            menuClassName,
+          )}
+        >
+          {/* eslint-disable-next-line react-hooks/refs */}
+          {children(() => close(true))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AccountMenu({
+  onOpenSettings,
+  onSignOut,
+}: {
+  onOpenSettings?: (section: SettingsSection) => void;
+  onSignOut?: () => void;
+}) {
+  const user = useAuthStore((s) => s.user);
+  const auth = useOcdAuth();
+  const { themeId } = useChartPreferences();
+  const [mode, setModeState] = useState<AppMode>(() => appModeFromStorage());
+  const [busy, setBusy] = useState(false);
+  const name =
+    [user?.firstName, user?.lastName].filter(Boolean).join(" ").trim() ||
+    user?.email ||
+    "Your account";
+  const initial = (name.trim()[0] ?? "U").toUpperCase();
+
+  const signOut = async () => {
+    if (onSignOut) {
+      onSignOut();
+      return;
+    }
+    if (busy) return;
+    setBusy(true);
+    try {
+      const base = import.meta.env.VITE_OCD_URL?.trim() ?? "";
+      await fetch(`${base}/api/logout`, { method: "POST", credentials: "include" });
+      clearSessionLocalState();
+      await refreshAuth(base);
+    } catch {
+      // Signing out locally is still better than trapping the user in the menu.
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <DropdownShell
+      label="Account menu"
+      menuLabel="Account"
+      align="right"
+      trigger={
+        <span
+          aria-hidden="true"
+          className="flex h-6 w-6 items-center justify-center rounded-full bg-secondary text-[11px] font-semibold text-foreground"
+        >
+          {initial}
+        </span>
+      }
+      triggerClassName="rounded-full p-0.5"
+      menuClassName="w-72"
+    >
+      {(close) => (
+        <>
+          <div className="border-b border-border px-3 py-2">
+            <div className="truncate text-xs font-semibold text-foreground">{name}</div>
+            <div className="text-[11px] text-muted-foreground">{sessionLabel(auth)}</div>
+          </div>
+          {MENU_ENTRIES.map(({ label, section, icon: Icon }) => (
+            <button
+              key={section}
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onOpenSettings?.(section);
+                close();
+              }}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-secondary"
+            >
+              <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="flex-1 truncate">{label}</span>
+            </button>
+          ))}
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              window.dispatchEvent(new Event(OPEN_HOTKEYS));
+              close();
+            }}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-secondary"
+          >
+            <Keyboard className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="flex-1 truncate">Keyboard shortcuts</span>
+          </button>
+          <div className="my-1 border-t border-border" />
+          <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+            Appearance
+          </div>
+          <label className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs text-foreground">
+            <span>Mode</span>
+            <select
+              aria-label="Mode"
+              value={mode}
+              onChange={(event) => {
+                const next = event.target.value as AppMode;
+                setModeState(next);
+                setAppMode(next);
+              }}
+              className="rounded-md border border-border bg-secondary px-1.5 py-0.5 text-[11px] text-foreground"
+            >
+              <option value="dark">Dark</option>
+              <option value="light">Light</option>
+              <option value="system">System</option>
+            </select>
+          </label>
+          <label className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs text-foreground">
+            <span>Color theme</span>
+            <select
+              aria-label="Color theme"
+              value={themeId}
+              onChange={(event) => updateChartPreferences({ themeId: event.target.value })}
+              className="rounded-md border border-border bg-secondary px-1.5 py-0.5 text-[11px] text-foreground"
+            >
+              <option value="">Match app</option>
+              {Object.values(CHART_THEMES).map((theme) => (
+                <option key={theme.id} value={theme.id}>
+                  {theme.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="my-1 border-t border-border" />
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              close();
+              void signOut();
+            }}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-secondary"
+          >
+            <LogOut className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="flex-1 truncate">Sign out</span>
+          </button>
+        </>
+      )}
+    </DropdownShell>
+  );
+}
+
+function WorkspaceMenu({
+  onNewLayout,
+  onOpenLayout,
+}: {
+  onNewLayout?: () => void;
+  onOpenLayout?: () => void;
+}) {
+  return (
+    <DropdownShell
+      label="Workspace"
+      menuLabel="Workspace"
+      trigger={<ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />}
+      triggerClassName="px-1.5"
+    >
+      {(close) => (
+        <>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onNewLayout?.();
+              close();
+            }}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-secondary"
+          >
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="flex-1">New layout</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onOpenLayout?.();
+              close();
+            }}
+            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-secondary"
+          >
+            <Search className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="flex-1">Open layout</span>
+          </button>
+        </>
+      )}
+    </DropdownShell>
+  );
+}
+
+export interface TopBarProps {
+  modeSwitcher: ReactNode;
+  children?: ReactNode;
+  tabs?: ReactNode;
+  onNewTab?: () => void;
+  onOpenSearch?: () => void;
+  onOpenNotifications?: () => void;
+  onOpenSettings?: (section: SettingsSection) => void;
+  onSignOut?: () => void;
+  onNewLayout?: () => void;
+  onOpenLayout?: () => void;
+}
+
+/**
+ * The shell's two rows (docs/design/SHELL.md §2-3): row 1 workspace, tabs,
+ * search, lock, notifications and the account menu; row 2 the mode button and
+ * the chart toolbar controls handed in as children.
+ */
+export function TopBar({
+  modeSwitcher,
+  children,
+  tabs,
+  onNewTab,
+  onOpenSearch,
+  onOpenNotifications,
+  onOpenSettings,
+  onSignOut,
+  onNewLayout,
+  onOpenLayout,
+}: TopBarProps) {
+  return (
+    <>
+      <div
+        data-testid="topbar-row-1"
+        className="flex shrink-0 flex-nowrap items-center gap-1 overflow-hidden border-b border-border/40 bg-card px-2 py-1 text-xs"
+      >
+        <WorkspaceMenu onNewLayout={onNewLayout} onOpenLayout={onOpenLayout} />
+        <div
+          data-testid="workspace-tabs"
+          className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden"
+        >
+          {tabs}
+        </div>
+        <button
+          type="button"
+          aria-label="New tab"
+          title="New tab"
+          onClick={onNewTab}
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+        >
+          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+        <div className="min-w-2 flex-1" />
+        <button
+          type="button"
+          aria-label="Search"
+          title="Search (Ctrl+K)"
+          onClick={onOpenSearch}
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+        >
+          <Search className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+        <TradingLockControl variant="panel" />
+        <button
+          type="button"
+          aria-label="Notifications"
+          title="Notifications"
+          onClick={onOpenNotifications}
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+        >
+          <Bell className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+        <AccountMenu onOpenSettings={onOpenSettings} onSignOut={onSignOut} />
+      </div>
+      <div
+        data-testid="topbar-row-2"
+        className="flex min-w-0 shrink-0 flex-nowrap items-center gap-1 overflow-hidden border-b border-border/40 bg-card px-2 py-1 text-xs"
+      >
+        {modeSwitcher}
+        {children}
+      </div>
+    </>
+  );
+}

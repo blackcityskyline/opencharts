@@ -1521,6 +1521,11 @@ export function ChartPanel({
   const [selectedDrawingIds, setSelectedDrawingIds] = useState<string[]>([]);
   const [showDrawingSettings, setShowDrawingSettings] = useState(false);
   const [showObjectTree, setShowObjectTree] = useState(false);
+  useEffect(() => {
+    const open = () => setShowObjectTree(true);
+    window.addEventListener("oc-open-object-tree", open);
+    return () => window.removeEventListener("oc-open-object-tree", open);
+  }, []);
   const [contextMenu, setContextMenu] = useState<{ id: string; x: number; y: number } | null>(null);
 
   // ── Chart-wide context menu + settings dialog ──
