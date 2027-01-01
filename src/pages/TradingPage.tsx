@@ -1,15 +1,17 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { safeStorage } from "../lib/safe-storage.ts";
 import type { PlaceOrderInput } from "../services/schemas.ts";
 import { getChartPreferencesFromStorage, updateChartPreferences } from "../hooks/useChartPreferences.ts";
 import { useAlertLog } from "../ocd/alerts.ts";
-import { useTradingStore } from "../services/store.tsx";
+import { useAuthStore, useTradingStore } from "../services/store.tsx";
+import { readTraderPrefs, writeTraderPrefs } from "../hooks/useTraderPreferences.ts";
 import { toast } from "../services/toast.ts";
 import { useTerminal } from "../terminal/use-terminal.ts";
 import { BottomPanel } from "./trading/BottomPanel.tsx";
 import { OPEN_CHART_SETTINGS } from "./trading/ChartPanel.tsx";
 import { ChartGrid } from "./trading/ChartGrid.tsx";
 import { ChartToolbar, ChartToolbarTools, type ChartToolbarProps } from "./trading/ChartToolbar.tsx";
+import { clampPanelSize, PanelResizeHandle } from "./trading/PanelResizeHandle.tsx";
 import { UiBridge } from "../ocd/UiBridge.tsx";
 import { TradingOverlays } from "../components/trading/TradingOverlays.tsx";
 import { chartThemeFor, REPLAY_ENABLED } from "./trading/constants.ts";
@@ -34,6 +36,28 @@ import { ListTree, X } from "lucide-react";
 
 /** Height of the bottom panel's tab/tool row — the panel folds down to it. */
 const MIN_BOTTOM_PANEL_HEIGHT = 28;
+const MIN_ORDER_PANEL_WIDTH = 260;
+const MAX_ORDER_PANEL_WIDTH = 480;
+const ORDER_PANEL_WIDTH_PREF = "orderPanelWidth";
+
+function orderPanelDefaultWidth(): number {
+  return typeof window !== "undefined" && window.innerWidth >= 1280 ? 320 : 280;
+}
+
+function orderPanelMaxWidth(): number {
+  const viewport = typeof window === "undefined" ? 1280 : window.innerWidth;
+  return Math.max(
+    MIN_ORDER_PANEL_WIDTH,
+    Math.min(MAX_ORDER_PANEL_WIDTH, Math.floor(viewport * 0.4)),
+  );
+}
+
+function readOrderPanelWidth(userId: string | null | undefined): number {
+  const raw = readTraderPrefs(userId)[ORDER_PANEL_WIDTH_PREF];
+  const saved = raw ? Number.parseInt(raw, 10) : Number.NaN;
+  const fallback = Number.isFinite(saved) ? saved : orderPanelDefaultWidth();
+  return clampPanelSize(fallback, MIN_ORDER_PANEL_WIDTH, orderPanelMaxWidth());
+}
 
 // The positions panel and the alert editor are opened from the toolbar or a
 // position row, never needed for the first candle (docs/ROADMAP.md → 47.1).
@@ -374,45 +398,34 @@ export function TradingPage() {
     const parsed = saved ? parseInt(saved, 10) : Number.NaN;
     return Number.isFinite(parsed) ? Math.max(MIN_BOTTOM_PANEL_HEIGHT, parsed) : 220;
   });
-  const resizingRef = useRef(false);
-  const resizeStartY = useRef(0);
-  const resizeStartH = useRef(0);
 
-  const handleResizeStart = useCallback(
-    (e: React.MouseEvent | React.TouchEvent) => {
-      e.preventDefault();
-      resizingRef.current = true;
-      const clientY = "touches" in e ? e.touches[0]!.clientY : e.clientY;
-      resizeStartY.current = clientY;
-      resizeStartH.current = bottomPanelHeight;
-
-      const onMove = (ev: MouseEvent | TouchEvent) => {
-        if (!resizingRef.current) return;
-        const y = "touches" in ev ? ev.touches[0]!.clientY : (ev as MouseEvent).clientY;
-        const delta = resizeStartY.current - y;
-        const newH = Math.max(
-          MIN_BOTTOM_PANEL_HEIGHT,
-          Math.min(600, resizeStartH.current + delta),
-        );
-        setBottomPanelHeight(newH);
-      };
-      const onUp = () => {
-        resizingRef.current = false;
-        setBottomPanelHeight((h) => {
-          safeStorage.setItem("bottomPanelHeight", String(h));
-          return h;
-        });
-        window.removeEventListener("mousemove", onMove);
-        window.removeEventListener("mouseup", onUp);
-        window.removeEventListener("touchmove", onMove);
-        window.removeEventListener("touchend", onUp);
-      };
-      window.addEventListener("mousemove", onMove);
-      window.addEventListener("mouseup", onUp);
-      window.addEventListener("touchmove", onMove, { passive: false });
-      window.addEventListener("touchend", onUp);
+  // ── Horizontal resize: chart vs right panel (75.1) ──
+  const viewerId = useAuthStore((s) => s.user?.id);
+  const [orderPanelWidth, setOrderPanelWidth] = useState(() => readOrderPanelWidth(viewerId));
+  const maxOrderPanelWidth = orderPanelMaxWidth();
+  useEffect(() => {
+    setOrderPanelWidth(readOrderPanelWidth(viewerId));
+  }, [viewerId]);
+  useEffect(() => {
+    const onResize = () =>
+      setOrderPanelWidth((current) =>
+        clampPanelSize(current, MIN_ORDER_PANEL_WIDTH, orderPanelMaxWidth()),
+      );
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  const commitOrderPanelWidth = useCallback(
+    (next: number) => {
+      const clamped = clampPanelSize(next, MIN_ORDER_PANEL_WIDTH, orderPanelMaxWidth());
+      setOrderPanelWidth(clamped);
+      const prefs = readTraderPrefs(viewerId);
+      writeTraderPrefs({ ...prefs, [ORDER_PANEL_WIDTH_PREF]: String(clamped) }, viewerId);
     },
-    [bottomPanelHeight],
+    [viewerId],
+  );
+  const resetOrderPanelWidth = useCallback(
+    () => commitOrderPanelWidth(orderPanelDefaultWidth()),
+    [commitOrderPanelWidth],
   );
 
   const ticks = useTradingStore((s) => s.ticks);
@@ -567,13 +580,16 @@ export function TradingPage() {
 
           {/* ── Resize Handle ── */}
           {!zen && chartPrefs.showBottomPanel && (
-            <div
-              onMouseDown={handleResizeStart}
-              onTouchStart={handleResizeStart}
-              className="hidden md:flex h-1.5 -my-[3px] z-10 cursor-row-resize items-center justify-center group touch-none"
-            >
-              <div className="w-10 h-[2px] rounded-full bg-transparent group-hover:bg-primary/60 transition-colors" />
-            </div>
+            <PanelResizeHandle
+              axis="y"
+              label="Resize bottom panel"
+              value={bottomPanelHeight}
+              min={MIN_BOTTOM_PANEL_HEIGHT}
+              max={600}
+              onChange={setBottomPanelHeight}
+              onCommit={(value) => safeStorage.setItem("bottomPanelHeight", String(value))}
+              className="hidden h-1.5 -my-[3px] md:flex"
+            />
           )}
 
           {/* Bottom Panel (Positions / Orders / Journal / Calendar / News) */}
@@ -602,7 +618,22 @@ export function TradingPage() {
 
         {/* Right Panel */}
         {showRightPanel && chartPrefs.showSidePanel && !zen && (
-          <div className="hidden md:flex w-full md:w-[280px] xl:w-[320px] border-t md:border-t-0 md:border-l border-border/40 flex-col bg-card overflow-hidden shrink-0 md:max-h-none">
+          <div
+            data-testid="right-panel"
+            style={{ width: orderPanelWidth }}
+            className="relative hidden w-full shrink-0 flex-col overflow-hidden border-t border-border/40 bg-card md:flex md:max-h-none md:border-l md:border-t-0"
+          >
+            <PanelResizeHandle
+              axis="x"
+              label="Resize order panel"
+              value={orderPanelWidth}
+              min={MIN_ORDER_PANEL_WIDTH}
+              max={maxOrderPanelWidth}
+              onChange={setOrderPanelWidth}
+              onCommit={commitOrderPanelWidth}
+              onReset={resetOrderPanelWidth}
+              className="absolute inset-y-0 left-0 w-1.5"
+            />
             {rightPanel === "order" && (
               <Suspense fallback={<PanelSkeleton />}>
                 <OrderPanel
