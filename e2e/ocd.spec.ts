@@ -254,6 +254,30 @@ async function unlockTrading(page: Page): Promise<void> {
   }
 }
 
+test("creating a PIN requires a matching Repeat PIN", async ({ page }) => {
+  await login(page);
+  const before = await page.evaluate(async () => {
+    const response = await fetch("/api/trading/state", { credentials: "same-origin" });
+    return (await response.json()) as { pinSet: boolean };
+  });
+  expect(before.pinSet).toBe(false);
+  const locked = page.getByTestId("order-form").getByRole("button", { name: "Trading locked" });
+  await expect(locked).toBeVisible({ timeout: 30_000 });
+  await locked.click();
+  const dialog = page.getByRole("dialog").last();
+  await dialog.getByLabel("PIN").fill("123456");
+  await dialog.getByLabel("Repeat PIN").fill("654321");
+  await expect(dialog.getByText("PINs do not match")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Set PIN" })).toBeDisabled();
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect(dialog).toHaveCount(0);
+  const after = await page.evaluate(async () => {
+    const response = await fetch("/api/trading/state", { credentials: "same-origin" });
+    return (await response.json()) as { pinSet: boolean };
+  });
+  expect(after.pinSet).toBe(false);
+});
+
 test("a server-side broker account order on BTCUSD opens a position", async ({ page }) => {
   await login(page);
   await clearAccounts(page);
