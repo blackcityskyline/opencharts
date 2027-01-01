@@ -4023,6 +4023,25 @@ session ends" (`replay-paper.ts`), and how far back the chart can go is limited 
 request. Each step greps current `main` first and does only what is missing. Lab-only: nothing here touches broker
 accounts (section 77). Reviewer (read-only, not the author) on 78.2. e2e scenario per step.
 
+- [ ] **78.0** One time zone everywhere (first step of this section). Today the chart's zone lives in
+  `pages/trading/chart-timezone.ts` (`local`, `utc`, `exchange` or an IANA id) and its picker is the clock at the bottom of
+  the chart, while at least thirty other files format times on their own (`toLocale*`, `Intl.DateTimeFormat`: positions
+  and history tables, calendar, news, alerts, journal, captures, replay, sessions, account panels). The owner's rule: **one
+  setting**, changed in **Settings** (Chart → Appearance, "Time zone") and from the bottom-chart clock, both writing the
+  same preference, and **every** place that shows or accepts a time uses it. Data stays UTC in the store, the API and the
+  ledger; the zone is only how a person reads and types time. Build: one module (`src/lib/time-zone.ts`, built on the
+  existing `chart-timezone.ts`, no second resolver) with `appZone()`, `formatTime(ms, style)` (date, time, date-time,
+  relative, with the zone abbreviation shown where ambiguous), `parseLocalInput(text, date)` that reads a typed time **in
+  the app zone**, DST-correct (a missing hour is refused with a message, an ambiguous hour takes the first occurrence
+  and says so), and a React hook so components re-render when the zone changes. Replace every direct formatter in
+  `src` with it (the list comes from a grep, shown in the report), keep the time-axis and crosshair behaviour that
+  exists. A guard test (like `check:identifiers`) fails when a file outside the module calls `toLocaleTimeString`,
+  `toLocaleString`, `toLocaleDateString` or `Intl.DateTimeFormat` with a time option, so the rule stays true. Exports
+  (CSV, journal, reports) carry UTC and the zone's name in a header column, never a bare local time. Tests (red first): changing the
+  zone in Settings changes the bottom clock, the axis, the positions and history tables, the calendar, news, alerts,
+  replay cursor label and the journal in one go; the clock and Settings stay in sync both ways; `parseLocalInput`
+  across both DST changes of New York and Europe/Berlin; the guard test; a stored invalid zone falls back to local
+  with a visible notice. — `refactor(ui): one time zone setting for every screen`
 - [ ] **78.1** Deep history from the connected providers. The chart and replay can start at any past date the provider
   has: paged backward requests for OANDA and cTrader (the pagination each API allows, rate limits respected, no
   hammering), stored in the history store (65.2) as `backtest_only` or `live_extendable` per 65.7a, so the second visit
@@ -4070,11 +4089,11 @@ accounts (section 77). Reviewer (read-only, not the author) on 78.2. e2e scenari
 - [ ] **78.5** Session jump for replay: a small module (built as the first user of the plugin surface if that is
   cheap, otherwise built-in with the same settings shape). Presets of session opens — **Frankfurt, London, New York,
   NYSE open** — defined in a time zone with daylight saving (London 08:00 Europe/London, Frankfurt 08:00
-  Europe/Berlin, New York 08:00 America/New_York, NYSE open 09:30 America/New_York) and **custom** (name, time, time
-  zone, weekdays). The owner picks one marker; two buttons, **Previous session** and **Next session**, move the replay
+  Europe/Berlin, New York 08:00 America/New_York, NYSE open 09:30 America/New_York) and **custom** (name, weekdays and a time typed **in the app time zone**, 78.0; the custom entry has no zone of its
+  own, and if the app zone changes the custom time keeps meaning the same wall-clock time in the new zone, shown with it). The owner picks one marker; two buttons, **Previous session** and **Next session**, move the replay
   cursor exactly to that time on the previous or next trading day (skipping weekends and closed days, and saying
   when the provider has no data for that day), one click per open, forward and back, with hotkeys. The marker and the
-  custom list are stored per viewer in settings. Tests (red first): each preset lands on the right bar in summer and
+  custom list are stored per viewer in settings. Presets keep their own fixed venue zone whatever the app zone is (London open is London's open), but are shown in the app zone. Tests (red first): each preset lands on the right bar in summer and
   winter time (a table over DST changes), weekends are skipped, previous after next returns to the same bar, a custom
   time works, a day without data is named. Reuse `src/lib/sessions.ts` and the replay seek; do not add a second seek
   path. — `feat(ui): jump replay between session opens`
