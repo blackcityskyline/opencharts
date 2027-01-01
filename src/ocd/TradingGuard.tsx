@@ -46,14 +46,20 @@ import {
 const PLATFORMS = ["oanda", "ctrader", "tradelocker", "dxtrade", "matchtrader"] as const;
 const MODES = ["demo", "live", "prop"] as const;
 
+export const TRADING_STATE_EVENT = "ocd-trading-state-changed";
+
+type GuardVariant = "full" | "panel" | "topbar";
+
 export function TradingGuard({
   baseUrl,
   selectedSymbol,
   timeframe,
+  variant = "full",
 }: {
   baseUrl?: string;
   selectedSymbol?: string;
   timeframe?: string;
+  variant?: GuardVariant;
 }) {
   if (import.meta.env.VITE_OCD !== "1") return null;
   return (
@@ -61,6 +67,7 @@ export function TradingGuard({
       baseUrl={baseUrl ?? import.meta.env.VITE_OCD_URL?.trim() ?? ""}
       selectedSymbol={selectedSymbol}
       timeframe={timeframe}
+      variant={variant}
     />
   );
 }
@@ -69,14 +76,18 @@ function Guard({
   baseUrl,
   selectedSymbol,
   timeframe,
+  variant,
 }: {
   baseUrl: string;
   selectedSymbol?: string;
   timeframe?: string;
+  variant: GuardVariant;
 }) {
   const [state, setState] = useState<TradingState | null>(null);
   const [dialog, setDialog] = useState<"unlock" | null>(null);
   const [hub, setHub] = useState<SettingsSection | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
   const auth = useOcdAuth();
 
   const refresh = useCallback(async () => {
@@ -87,6 +98,10 @@ function Guard({
       setState(null);
     }
   }, [baseUrl]);
+
+  const notifyChanged = useCallback(() => {
+    window.dispatchEvent(new Event(TRADING_STATE_EVENT));
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -102,6 +117,30 @@ function Guard({
       cancelled = true;
     };
   }, [baseUrl]);
+
+  useEffect(() => {
+    const onChange = () => void refresh();
+    window.addEventListener(TRADING_STATE_EVENT, onChange);
+    return () => window.removeEventListener(TRADING_STATE_EVENT, onChange);
+  }, [refresh]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointer = (event: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onPointer);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onPointer);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
 
   useEffect(() => {
     void refreshAuth(baseUrl);
@@ -129,34 +168,181 @@ function Guard({
     : state.unlocked
       ? "Trading unlocked"
       : "Trading locked";
+  const glyph = state.killSwitch ? "octagon-x" : state.unlocked ? "lock-open" : "lock";
+  const tone = state.killSwitch
+    ? "text-destructive"
+    : state.unlocked
+      ? "text-primary"
+      : "text-muted-foreground";
 
   async function kill() {
+    setMenuOpen(false);
     try {
       await tradingApi.kill(baseUrl);
       toast.warning("Kill switch", "Trading stopped for every account");
       await refresh();
+      notifyChanged();
     } catch (error) {
       toast.error("Kill switch failed", messageOf(error));
     }
   }
 
+  async function lockNow() {
+    setMenuOpen(false);
+    try {
+      await tradingApi.lock(baseUrl);
+      toast.info("Trading locked", "Trading is locked for this browser");
+      await refresh();
+      notifyChanged();
+    } catch (error) {
+      toast.error("Lock failed", messageOf(error));
+    }
+  }
+
+  function openSettings() {
+    const event = new CustomEvent(OPEN_CHART_SETTINGS, {
+      detail: "accounts",
+      cancelable: true,
+    });
+    window.dispatchEvent(event);
+    if (!event.defaultPrevented) setHub("accounts");
+  }
+
+  const settingsButton = (
+    <button
+      type="button"
+      aria-label="Trading settings"
+      title="Access and trading accounts"
+      onClick={openSettings}
+      className="rounded-md p-1.5 text-muted-foreground hover:bg-secondary hover:text-foreground"
+    >
+      <Settings className="h-4 w-4" />
+    </button>
+  );
+
+  const menu = (
+    <div
+      role="menu"
+      aria-label="Trading lock"
+      className={`absolute top-full z-[100] mt-1 w-40 rounded-lg border border-border bg-card py-1 text-xs shadow-xl ${
+        variant === "panel" ? "left-0" : "right-0"
+      }`}
+    >
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => void lockNow()}
+        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-foreground hover:bg-secondary"
+      >
+        <Lock className="h-3.5 w-3.5" />
+        Lock now
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => void kill()}
+        className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-destructive hover:bg-destructive/15"
+      >
+        <OctagonX className="h-3.5 w-3.5" />
+        Kill switch
+      </button>
+    </div>
+  );
+
+  if (variant === "panel") {
+    return (
+      <div ref={containerRef} className="relative flex shrink-0 items-center">
+        <button
+          type="button"
+          aria-label={label}
+          title={label}
+          aria-haspopup={state.killSwitch || state.unlocked ? "menu" : "dialog"}
+          aria-expanded={menuOpen || undefined}
+          data-glyph={glyph}
+          onClick={() => {
+            if (!state.killSwitch && !state.unlocked) setDialog("unlock");
+            else setMenuOpen((open) => !open);
+          }}
+          className={`flex items-center rounded-md p-1 hover:bg-secondary ${tone}`}
+        >
+          {state.killSwitch ? (
+            <OctagonX className="h-4 w-4" />
+          ) : state.unlocked ? (
+            <LockOpen className="h-4 w-4" />
+          ) : (
+            <Lock className="h-4 w-4" />
+          )}
+        </button>
+        {menuOpen && menu}
+        {dialog === "unlock" && (
+          <UnlockDialog
+            baseUrl={baseUrl}
+            pinSet={state.pinSet}
+            auth={auth}
+            onClose={() => setDialog(null)}
+            onDone={async () => {
+              setDialog(null);
+              await refresh();
+              notifyChanged();
+            }}
+          />
+        )}
+      </div>
+    );
+  }
+
+  if (variant === "topbar") {
+    return (
+      <div ref={containerRef} className="relative flex shrink-0 items-center gap-0.5">
+        {state.killSwitch && (
+          <button
+            type="button"
+            aria-label="Kill switch on"
+            title="Kill switch on"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen || undefined}
+            data-glyph="octagon-x"
+            onClick={() => setMenuOpen((open) => !open)}
+            className="rounded-md p-1.5 text-destructive hover:bg-secondary"
+          >
+            <OctagonX className="h-4 w-4" />
+          </button>
+        )}
+        {settingsButton}
+        {menuOpen && menu}
+        {hub && (
+          <SettingsHub
+            open
+            initialSection={hub}
+            onClose={() => setHub(null)}
+            baseUrl={baseUrl}
+            selectedSymbol={selectedSymbol}
+            timeframe={timeframe}
+            onTradingChanged={refresh}
+            onSignOut={signOut}
+          />
+        )}
+      </div>
+    );
+  }
+
   return (
-    <div className="relative flex shrink-0 items-center gap-0.5">
+    <div ref={containerRef} className="relative flex shrink-0 items-center gap-0.5">
       <button
         type="button"
         aria-label={label}
         title={label}
+        data-glyph={glyph}
         onClick={() => setDialog(dialog === "unlock" ? null : "unlock")}
-        className={
-          state.killSwitch
-            ? "flex items-center gap-1 rounded-md px-1.5 py-1.5 text-destructive hover:bg-secondary"
-            : state.unlocked
-              ? "flex items-center gap-1 rounded-md px-1.5 py-1.5 text-primary hover:bg-secondary"
-              : "flex items-center gap-1 rounded-md px-1.5 py-1.5 text-muted-foreground hover:bg-secondary"
-        }
+        className={`flex items-center gap-1 rounded-md px-1.5 py-1.5 hover:bg-secondary ${tone}`}
       >
-        {state.unlocked ? <LockOpen className="h-4 w-4" /> : <Lock className="h-4 w-4" />}
-        <span className="hidden text-[11px] font-medium xl:inline">{label}</span>
+        {state.killSwitch ? (
+          <OctagonX className="h-4 w-4" />
+        ) : state.unlocked ? (
+          <LockOpen className="h-4 w-4" />
+        ) : (
+          <Lock className="h-4 w-4" />
+        )}
       </button>
       <button
         type="button"
@@ -167,22 +353,7 @@ function Guard({
       >
         <OctagonX className="h-4 w-4" />
       </button>
-      <button
-        type="button"
-        aria-label="Trading settings"
-        title="Access and trading accounts"
-        onClick={() => {
-          const event = new CustomEvent(OPEN_CHART_SETTINGS, {
-            detail: "accounts",
-            cancelable: true,
-          });
-          window.dispatchEvent(event);
-          if (!event.defaultPrevented) setHub("accounts");
-        }}
-        className="rounded-md p-1.5 text-muted-foreground hover:bg-secondary hover:text-foreground"
-      >
-        <Settings className="h-4 w-4" />
-      </button>
+      {settingsButton}
 
       {dialog === "unlock" && (
         <UnlockDialog
@@ -193,6 +364,7 @@ function Guard({
           onDone={async () => {
             setDialog(null);
             await refresh();
+            notifyChanged();
           }}
         />
       )}

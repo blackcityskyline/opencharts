@@ -29,6 +29,7 @@ import { sendLeg, type SendIntent, type SizedLeg } from "../../lib/trade-send.ts
 import { uid } from "../../lib/uid.ts";
 import { tradingApi, type TradingState } from "../../ocd/trading.ts";
 import { OPEN_CHART_SETTINGS } from "./settings-event.ts";
+import { TradingGuard, TRADING_STATE_EVENT } from "../../ocd/TradingGuard.tsx";
 
 type ConfirmableOrder = NonNullable<ConfirmOrderState>;
 
@@ -163,11 +164,13 @@ function GenericOrderPanel({
     refresh();
     const timer = window.setInterval(refresh, 2_500);
     window.addEventListener("focus", refresh);
+    window.addEventListener(TRADING_STATE_EVENT, refresh);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
       window.removeEventListener("focus", refresh);
+      window.removeEventListener(TRADING_STATE_EVENT, refresh);
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [selectedId, serverRoute]);
@@ -370,9 +373,12 @@ function GenericOrderPanel({
     return (
       <div className="flex flex-col h-full" data-testid="order-form">
         <div className="flex items-center justify-between px-3 py-2 border-b border-border/60 bg-card">
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            New Order
-          </h3>
+          <div className="flex items-center gap-1.5">
+            <TradingGuard variant="panel" />
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              New Order
+            </h3>
+          </div>
           <span className="text-xs font-semibold">{symbol}</span>
         </div>
         <div className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center">
@@ -397,9 +403,12 @@ function GenericOrderPanel({
   return (
     <div className="flex flex-col h-full" data-testid="order-form">
       <div className="flex items-center justify-between px-3 py-2 border-b border-border/60 bg-card">
-        <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-          New Order
-        </h3>
+        <div className="flex items-center gap-1.5">
+          <TradingGuard variant="panel" />
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+            New Order
+          </h3>
+        </div>
         <div className="flex items-center gap-2">
           <button
             onClick={onToggleMute}

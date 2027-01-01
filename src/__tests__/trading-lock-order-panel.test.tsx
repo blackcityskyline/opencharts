@@ -17,7 +17,7 @@ function json(body: unknown, status = 200) {
   });
 }
 
-function tradingState(unlocked: boolean, killSwitch: boolean): TradingState {
+function tradingState(): TradingState {
   return {
     accounts: [
       {
@@ -84,8 +84,8 @@ function installServer() {
   return server;
 }
 
-function renderOrderPanel(unlocked: boolean, killSwitch: boolean) {
-  vi.spyOn(tradingStore, "getState").mockReturnValue(tradingState(unlocked, killSwitch));
+function renderOrderPanel() {
+  vi.spyOn(tradingStore, "getState").mockReturnValue(tradingState());
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
@@ -137,7 +137,7 @@ describe("trading lock in the order panel (75.2)", () => {
   it("renders three distinct glyphs, labels and colours", async () => {
     const server = installServer();
     server.unlocked = false;
-    const locked = renderOrderPanel(false, false);
+    const locked = renderOrderPanel();
     const lockedButton = await within(locked.container).findByRole("button", {
       name: "Trading locked",
     });
@@ -147,7 +147,7 @@ describe("trading lock in the order panel (75.2)", () => {
     locked.unmount();
 
     server.unlocked = true;
-    const unlocked = renderOrderPanel(true, false);
+    const unlocked = renderOrderPanel();
     const unlockedButton = await within(unlocked.container).findByRole("button", {
       name: "Trading unlocked",
     });
@@ -157,7 +157,7 @@ describe("trading lock in the order panel (75.2)", () => {
 
     server.unlocked = false;
     server.killSwitch = true;
-    renderOrderPanel(false, true);
+    renderOrderPanel();
     const killed = await screen.findByRole("button", { name: "Kill switch on" });
     expect(killed.getAttribute("data-glyph")).toBe("octagon-x");
     expect(killed.className).toContain("text-destructive");
@@ -167,7 +167,7 @@ describe("trading lock in the order panel (75.2)", () => {
     const server = installServer();
     server.unlocked = false;
     const user = userEvent.setup();
-    renderOrderPanel(false, false);
+    renderOrderPanel();
     const form = screen.getByTestId("order-form");
     const button = await within(form).findByRole("button", { name: "Trading locked" });
     await user.click(button);
@@ -183,7 +183,7 @@ describe("trading lock in the order panel (75.2)", () => {
   it("opens the menu from the unlocked glyph: Lock now and Kill switch", async () => {
     const server = installServer();
     const user = userEvent.setup();
-    renderOrderPanel(true, false);
+    renderOrderPanel();
     const form = screen.getByTestId("order-form");
     await user.click(await within(form).findByRole("button", { name: "Trading unlocked" }));
     const menu = await screen.findByRole("menu");
