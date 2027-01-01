@@ -4129,13 +4129,19 @@ a workspace dropdown, a panels menu, an account menu, a search launcher. Each st
   characters, the account menu is the last control of row 1 and each of its items opens its hub section or action, no
   Settings gear, three modes, Alerts reachable from the Sidebar menu and not from Replay, pin docks and undocks a panel,
   hotkeys still fire, keyboard navigation of every dropdown. — `refactor(ui): two-row top bar, panels menu and account menu`
-- [ ] **80.2** Search launcher. `Ctrl+K` (and the top-bar search button) opens a centred palette: one input, category chips
-  (All, Forex, Crypto, Indices, Commodities, Stocks, Futures; only those the connected sources have), a result list with the
-  source and the instrument kind on each row, a preview column for the highlighted row (the same instrument on each
-  connected source, pick one, and add to compare or to the watchlist), and commands (modes, layouts, settings sections, hotkey
-  help) in the same palette; arrows, Enter, Esc, recent items first. It replaces the separate symbol dialog if that exists
-  (delete what becomes unused). Tests (red first): chips filter by kind, the preview lists the sources, keyboard only
-  flow, recents, commands open a mode and a settings section. — `feat(ui): search launcher with categories and preview`
+- [ ] **80.2** Search launcher, a close match in structure to the one described in `docs/design/SHELL.md` section 6: a large layer
+  over the dimmed chart, a wide input bar with the chosen instrument as a chip and the "Ctrl+K from anywhere" hint,
+  a pill row of categories (only the ones with data), and a **three-column body**: Browse (quick filters, Exchanges = the
+  venues of the connected sources, Compare on chart), Assets (star, symbol, name, category, mini sparkline, last price, day
+  change %), and Details of the highlighted row (one row per venue/variant the sources offer, each with source, kind,
+  sparkline, price and change; pick one; Compare, Add to watchlist; what the provider gives: live, delayed, history depth).
+  Footer with key hints. Commands (modes, workspaces, settings sections, hotkey help) with ">" or when nothing matches;
+  recent first when empty; a ratio typed as A/B makes a compare. Opens from Ctrl+K, the search button and a click on the
+  symbol; it replaces the separate symbol dialog (delete what becomes unused). Price, change and sparkline come from the
+  existing quote stream and archive, a missing value is a dash. Tests (red first, real component with a fake server):
+  categories only for sources that have data, filters narrow the list, the details column lists every variant, keyboard-only
+  flow, the three openings, recents, commands, A/B compare, dash for missing data; e2e at both window sizes with a
+  screenshot named in the report. — `feat(ui): search launcher with browse, assets and details`
 - [ ] **80.3** Workspace tabs in row 1. Each tab is a saved layout (symbol, timeframe, drawings of that workspace, indicators),
   with a small icon, a name, a close button; a dropdown at the start of the tabs lists open tabs, recently used layouts, New
   layout, Open layout (search); tabs reorder by drag, rename by double click, restore on reload, per mode (Terminal tabs are

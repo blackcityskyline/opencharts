@@ -52,12 +52,35 @@ name and the open-network/password-session state; **Account settings** (Profile 
 existing themes) as inline selectors · **Sign out**. Billing, referrals, marketplace and similar have no place. Every
 item opens the matching section of the settings hub (74.x) or does its action.
 
-## 6. Search launcher (Ctrl+K)
+## 6. Search launcher (Ctrl+K): a close match to the reference's search
 
-A centred palette: one input, **category chips** (All, Forex, Crypto, Indices, Commodities, Stocks, Futures; only those the
-connected sources have), result rows (name, description, kind), a **preview column** for the highlighted row (the same
-instrument on each connected source; Enter or a click picks one; Compare, Add to watchlist), a footer with key hints, and
-**commands** in the same palette (modes, workspaces, settings sections, hotkey help). Arrows, Enter, Esc; recent first.
+The owner wants this one **close to the reference in structure and behaviour** (our colours, our icons, our wording). It opens
+from Ctrl+K, from the search button in row 1 and from a click on the symbol, as a large layer over the chart with the chart
+dimmed behind it. Top to bottom:
+
+1. **The input bar**, wide, docked near the top of the layer: a magnifier, the chosen instrument as a removable chip inside
+   the field, a placeholder with examples ("Search markets. Try gold volume, or a ratio like EURUSD/DXY"), and the hint
+   "Ctrl+K from anywhere" at the right end. Typing filters live. A ratio or a spread typed as A/B creates a compare.
+2. **A row of category tabs** under it, as one pill group: All, Equities, Futures, Crypto, Forex, Commodities, Indices, and
+   the rest our sources have (Economy if the calendar data exists); only categories with data appear. A small icon button at
+   its end opens a calculator or a "my lists" shortcut only if we have one; otherwise omit.
+3. **The body, three columns:**
+   - **Left, Browse:** a list of quick filters (All, and per-category sub-filters such as Stocks / Futures / Options), an
+     **Exchanges** list (the venues of the connected sources), and **Compare on chart** (instruments already on the chart
+     that the new one can be compared with). Ticking a filter narrows the middle list.
+   - **Middle, Assets:** rows of instruments, each with a star (add to watchlist), the symbol in bold, the name dimmed,
+     the category dimmed, a **mini sparkline**, the **last price** and the **day change in %** (coloured by our up/down
+     tokens). Arrow keys move the highlight, Enter opens it on the chart, a modifier opens it in a new tab.
+   - **Right, Details of the highlighted row:** the instrument's name, then **one row per venue/variant that the connected
+     sources offer** (for example spot and perpetual, or the same pair on two providers): source name, kind tag, mini
+     sparkline, price, day change; Enter or a click picks the variant; actions **Compare** and **Add to watchlist**, and a
+     line of what the provider gives for it (live, delayed, history depth) when we know it.
+4. **The footer:** key hints (↑↓ navigate, Enter open, Esc close).
+
+The same layer also lists **commands** when the input starts with ">" or nothing matches an instrument (modes, workspaces,
+settings sections, hotkey help), and shows **recent** instruments first when the input is empty. Data comes from what we have
+(symbol lists of the connected sources, the quote stream for price and change, the archive for the sparkline); a column
+without data shows a dash, never a made-up number. Layout, icons, wording and colours are ours.
 
 ## 7. Bottom panel and empty states
 
