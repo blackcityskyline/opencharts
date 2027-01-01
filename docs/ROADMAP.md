@@ -4106,7 +4106,7 @@ not a mode, the mode buttons sit in the row, Alerts are grouped under Replay, th
 `aria-label` by default; visible text only for the symbol, the timeframe, the mode name and a few primary actions, at most 12
 characters; no row of text buttons; groups live in dropdowns that show the hotkey beside every item. A UI step's e2e opens the
 page at **1360×760** and at **1920×1080** and asserts numbers: number of top-bar rows, height of each, no horizontal overflow,
-no visible button label longer than 12 characters, and takes a screenshot the report names. The owner's reference screenshots
+no visible button label longer than 12 characters, and takes a screenshot the report names. The full spec is **`docs/design/SHELL.md`** (wireframe, sizes, states, launcher, tabs, bottom panel); steps 80.1-80.5 follow it. The owner's reference screenshots
 (another product's terminal) show the **kind** of design wanted: compact icon rails, a search launcher with category chips
 and a preview column, a layouts dropdown, a bottom panel with tabs and an empty state with one action. It is a reference for
 a similar design language, **not** to be copied: no same layout, no same icons, no same wording or branding, and nothing
