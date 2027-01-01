@@ -620,6 +620,9 @@ test("the mode switcher changes workspace, hash and survives reload", async ({ p
 
 test("the kill switch shows a red glyph in the top bar", async ({ page }) => {
   await login(page);
+  await unlockTrading(page);
+  await page.reload();
+  await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 60_000 });
   const orderForm = page.getByTestId("order-form");
   await expect(orderForm.getByRole("button", { name: "Trading unlocked" })).toBeVisible({
     timeout: 30_000,
