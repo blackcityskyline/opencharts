@@ -4105,30 +4105,30 @@ not a mode, the mode buttons sit in the row, Alerts are grouped under Replay, th
 **Rule for every UI step from now on (goes into `docs/PIPELINE.md`):** save space first. Icon buttons with a tooltip and an
 `aria-label` by default; visible text only for the symbol, the timeframe, the mode name and a few primary actions, at most 12
 characters; no row of text buttons; groups live in dropdowns that show the hotkey beside every item. A UI step's e2e opens the
-page at **1360×760** and at **1920×1080** and asserts numbers: number of top-bar rows, height of each, no horizontal overflow,
+page at **1360×760** and at **1920×1080** and asserts: number of top-bar rows, no horizontal overflow,
 no visible button label longer than 12 characters, and takes a screenshot the report names. The full spec is **`docs/design/SHELL.md`** (wireframe, sizes, states, launcher, tabs, bottom panel); steps 80.1-80.5 follow it. The owner's reference screenshots
 (another product's terminal) show the **kind** of design wanted: compact icon rails, a search launcher with category chips
 and a preview column, a layouts dropdown, a bottom panel with tabs and an empty state with one action. It is a reference for
-a similar design language, **not** to be copied: no same layout, no same icons, no same wording or branding, and nothing
-from it (text, code, assets) enters the repo. Each step greps current `main` first and does only what is missing. Reviewer
+a similar design language, **not** to be copied: no same layout, no same icons, no same colours or borders (our theme stays), no same wording or branding, no pixel
+sizes, and nothing from it (text, code, assets) enters the repo. Only the functions it shows are wanted: workspace tabs with
+a workspace dropdown, a panels menu, an account menu, a search launcher. Each step greps current `main` first and does only what is missing. Reviewer
 (read-only, not the author) on 80.1 and 80.5.
 
-- [ ] **80.1** Two-row top bar and one mode button. **Row 1 (about 36 px):** workspace tabs (80.3) on the left, a "+" for a
-  new tab, then on the right the search launcher button (80.2, `Ctrl+K`), the trading-lock/kill glyph (75.2), the
-  notifications glyph, and the **Settings gear as the last item at the right end** (opens the settings hub 74.x; Settings
-  is **not** a mode any more and leaves the mode list). **Row 2 (about 36 px):** the mode button at the far left (an icon
-  and the current mode name, a dropdown with **Trading, Lab, Journal**), the symbol, the timeframe (the last three used as
-  chips, the rest in a dropdown), chart type (icon), then icon-only buttons with tooltips and hotkeys: **Indicators**
-  (indicators, templates, scripts), **Drawing** (tools, objects and layers), **Replay** (transport and, later, session
-  jump 78.5 — **Alerts do not live here**), **Layout and view** (layout grid, zen, screenshot, fullscreen, theme), and on the
-  right a **Sidebar** button that toggles the right sidebar where **Alerts, Watchlist, News and Calendar** live as tabs
-  (alerts belong to the sidebar, not to Replay). Narrow windows move buttons into an overflow dropdown, never a third row.
-  The three long text buttons of 75.3 ("Indicators and templates", "Drawing and layers", "Alerts and replay", "View") go;
-  the table test of 75.3 (every old action still reachable) is kept and updated to the new groups. Tests (red first, on the
-  real component, then e2e at 1360×760 and 1920×1080): two rows, heights, no overflow, no label over 12 characters,
-  Settings is the last control of row 1 and opens the hub, the mode list has exactly three items, Alerts are reachable
-  from the Sidebar and not from Replay, hotkeys still fire, keyboard navigation of every dropdown. —
-  `refactor(ui): two-row top bar with one mode button and a sidebar`
+- [ ] **80.1** Two-row top bar, one mode button, the Sidebar menu and the account menu, as in `docs/design/SHELL.md`.
+  **Row 1:** the workspace dropdown, the tabs (80.3), "+", the search launcher button (80.2), the lock/kill glyph (75.2),
+  notifications, and **the account menu button as the last item at the right end** (its dropdown: Account settings,
+  Trading accounts, Data sources, Connections and tokens, Scripts and agent requests, Keyboard shortcuts, Release notes if
+  they exist, an Appearance group with Mode and Color theme, Sign out; it opens the settings hub 74.x). **There is no
+  Settings gear and Settings leaves the mode list.** **Row 2:** the mode button (a dropdown with exactly **Trading, Lab,
+  Journal**), symbol, timeframe, chart type, icon dropdowns Indicators, Drawing, Replay, Layout and view, and the
+  **Sidebar** button, a panels dropdown in sections (Tools, Lists, News, Yours with **Alerts**, Trading) where each item
+  has its icon, name, hotkey and a pin that docks the panel in the right sidebar. **Alerts are not under Replay.** The
+  theme, colours, borders and tokens stay as they are. Narrow windows use an overflow dropdown, never a third row. The four
+  long text buttons of 75.3 go; the table test of 75.3 (every old action still reachable) is kept and updated. Tests
+  (red first, on the real component, then e2e at 1360×760 and 1920×1080): two rows, no overflow, no label over 12
+  characters, the account menu is the last control of row 1 and each of its items opens its hub section or action, no
+  Settings gear, three modes, Alerts reachable from the Sidebar menu and not from Replay, pin docks and undocks a panel,
+  hotkeys still fire, keyboard navigation of every dropdown. — `refactor(ui): two-row top bar, panels menu and account menu`
 - [ ] **80.2** Search launcher. `Ctrl+K` (and the top-bar search button) opens a centred palette: one input, category chips
   (All, Forex, Crypto, Indices, Commodities, Stocks, Futures; only those the connected sources have), a result list with the
   source and the instrument kind on each row, a preview column for the highlighted row (the same instrument on each
