@@ -9,7 +9,7 @@ import { tradingApi, ApiFailure, codeOf, type TradingState } from "./trading";
 
 export const TRADING_STATE_EVENT = "ocd-trading-state-changed";
 
-export type TradingLockVariant = "full" | "panel" | "topbar";
+type TradingLockVariant = "full" | "panel" | "topbar";
 
 export function TradingLockControl({
   baseUrl,

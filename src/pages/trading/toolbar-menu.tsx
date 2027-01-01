@@ -11,7 +11,7 @@ function menuItems(panel: HTMLDivElement | null): HTMLElement[] {
   if (!panel) return [];
   return Array.from(panel.querySelectorAll<HTMLElement>('button:not([disabled]), [role="menuitem"]:not([disabled])'));
 }
-export interface ToolbarDropdownProps {
+interface ToolbarDropdownProps {
   label: string; icon?: LucideIcon; menuLabel?: string; align?: "left" | "right";
   indicatorCount?: number; badge?: ReactNode; className?: string;
   children: ReactNode | ((close: () => void) => ReactNode);
@@ -140,7 +140,7 @@ export function ToolbarDropdown({
     </div>
   );
 }
-export interface MenuButtonProps {
+interface MenuButtonProps {
   label: string; shortcut?: string; icon?: LucideIcon; title?: string;
   ariaLabel?: string; active?: boolean; disabled?: boolean; onClick: () => void;
 }

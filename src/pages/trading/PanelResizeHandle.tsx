@@ -13,7 +13,7 @@ export function clampPanelSize(value: number, min: number, max: number): number 
   return Math.max(min, Math.min(Math.max(min, max), Math.round(value)));
 }
 
-export interface PanelResizeHandleProps {
+interface PanelResizeHandleProps {
   /** `x` resizes width (vertical handle); `y` resizes height (row handle). */
   axis: "x" | "y";
   label: string;
