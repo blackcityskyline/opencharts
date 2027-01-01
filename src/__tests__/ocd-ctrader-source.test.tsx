@@ -114,6 +114,7 @@ describe("cTrader account from the data source (73.18)", () => {
 
     await user.click(await screen.findByRole("button", { name: "Trading locked" }));
     await user.click(screen.getByRole("button", { name: "Trading settings" }));
+    await screen.findByRole("dialog", { name: "Settings" });
     await user.click(screen.getByRole("button", { name: "Add account" }));
     await user.type(screen.getByLabelText("Label"), "Pepperstone demo");
     await user.selectOptions(screen.getByLabelText("Platform"), "ctrader");
@@ -147,6 +148,7 @@ describe("cTrader source environment match (73.18)", () => {
     render(<TradingGuard baseUrl="http://ocd.test" />);
     await user.click(await screen.findByRole("button", { name: "Trading locked" }));
     await user.click(screen.getByRole("button", { name: "Trading settings" }));
+    await screen.findByRole("dialog", { name: "Settings" });
     await user.click(screen.getByRole("button", { name: "Add account" }));
     await user.selectOptions(screen.getByLabelText("Platform"), "ctrader");
     await waitFor(() => expect(server.sources).toHaveLength(1));

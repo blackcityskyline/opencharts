@@ -75,8 +75,10 @@ import { MenuButton, ToolbarDropdown } from "./toolbar-menu.tsx";
 import { ModeSwitcher } from "./WorkspaceMode.tsx";
 // Menus, the picker and the trading guard are opened from the toolbar; keeping
 // them out of the entry chunk is 47.1, the toolbar itself stays eager.
-const TradingGuard = lazy(() =>
-  import("../../ocd/TradingGuard.tsx").then((module) => ({ default: module.TradingGuard })),
+const TradingLockControl = lazy(() =>
+  import("../../ocd/TradingLockControl.tsx").then((module) => ({
+    default: module.TradingLockControl,
+  })),
 );
 const ChartTemplatesMenu = lazy(() =>
   import("./ChartTemplatesMenu.tsx").then((module) => ({ default: module.ChartTemplatesMenu })),
@@ -477,7 +479,7 @@ export function ChartToolbar({
           className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm font-bold tracking-tight hover:bg-secondary"
         >
           {selectedSymbol}
-          <span className="text-[10px] opacity-60">▾</span>
+          <span aria-hidden="true" className="text-[10px] opacity-60">▾</span>
         </button>
         <Suspense fallback={null}>
           <SymbolSearchDialog
@@ -569,7 +571,7 @@ export function ChartToolbar({
       )}
       <div className="ml-auto flex shrink-0 items-center gap-1">
         <Suspense fallback={null}>
-          <TradingGuard variant="topbar" selectedSymbol={selectedSymbol} timeframe={timeframe} />
+          <TradingLockControl baseUrl="" variant="topbar" />
         </Suspense>
       </div>
     </ScrollHint>

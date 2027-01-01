@@ -220,10 +220,28 @@ describe("workspace mode switcher (75.4)", () => {
     fireEvent.keyDown(window, { key: "3", altKey: true });
     expect(await screen.findByText("Journal content")).toBeTruthy();
     expect(window.location.hash).toBe("#journal");
-    fireEvent.keyDown(window, { key: "4", altKey: true });
-    expect(await screen.findByRole("dialog", { name: "Settings" })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "4", altKey: true, code: "Digit4" });
+    const dialog = await screen.findByRole("dialog", { name: "Settings" });
     expect(window.location.hash).toBe("#settings");
-    fireEvent.keyDown(window, { key: "1", altKey: true });
+    fireEvent.keyDown(window, { key: "1", altKey: true, code: "Digit1" });
+    expect(window.location.hash).toBe("#settings");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    fireEvent.keyDown(window, { key: "1", altKey: true, code: "Digit1" });
     await waitFor(() => expect(window.location.hash).toBe("#trading"));
+  });
+
+  it("ignores shortcuts while typing and survives a malformed hash", async () => {
+    window.history.replaceState(null, "", "/#%E0%A4%A");
+    renderPage();
+    expect(await screen.findByRole("button", { name: "Trading" })).toBeTruthy();
+    expect(activeMode()).toBe("Trading");
+    expect(window.location.hash).toBe("#trading");
+
+    const input = document.createElement("input");
+    document.body.appendChild(input);
+    input.focus();
+    fireEvent.keyDown(input, { key: "2", altKey: true, code: "Digit2" });
+    expect(activeMode()).toBe("Trading");
+    input.remove();
   });
 });

@@ -87,9 +87,15 @@ function useBoot(adapter: OpenChartsAdapter, attempt: number): BootState {
 
     // The terminal gates trading behind a demo flag inherited from the
     // original platform; an installed adapter is a real session by definition.
+    let sessionId: string | null = null;
+    try {
+      sessionId = window.localStorage.getItem("ocd.session_user");
+    } catch {
+      sessionId = null;
+    }
     useAuthStore.setState({
       isDemo: false,
-      user: LOCAL_USER as never,
+      user: { ...LOCAL_USER, id: sessionId ?? LOCAL_USER.id } as never,
       accessToken: "local",
     });
 

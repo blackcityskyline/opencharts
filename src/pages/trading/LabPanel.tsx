@@ -238,19 +238,30 @@ export function LabPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }) {
 
   if (error) {
     return (
-      <p role="alert" className="p-3 text-xs text-red-500">
-        {error}
-      </p>
+      <div className="flex h-full min-h-0 flex-col overflow-y-auto">
+        <p role="alert" className="p-3 text-xs text-red-500">
+          {error}
+        </p>
+        <ExperimentsPanel baseUrl={baseUrl} />
+      </div>
     );
   }
   if (rows === null) {
-    return <p className="p-3 text-xs text-muted-foreground">Loading the lab…</p>;
+    return (
+      <div className="flex h-full min-h-0 flex-col overflow-y-auto">
+        <p className="p-3 text-xs text-muted-foreground">Loading the lab…</p>
+        <ExperimentsPanel baseUrl={baseUrl} />
+      </div>
+    );
   }
   if (rows.length === 0) {
     return (
-      <p className="p-3 text-xs text-muted-foreground">
-        No lab accounts yet. Create a paper account to start one.
-      </p>
+      <div className="flex h-full min-h-0 flex-col overflow-y-auto">
+        <p className="p-3 text-xs text-muted-foreground">
+          No lab accounts yet. Create a paper account to start one.
+        </p>
+        <ExperimentsPanel baseUrl={baseUrl} />
+      </div>
     );
   }
 

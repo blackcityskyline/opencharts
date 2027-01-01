@@ -29,7 +29,7 @@ import { sendLeg, type SendIntent, type SizedLeg } from "../../lib/trade-send.ts
 import { uid } from "../../lib/uid.ts";
 import { tradingApi, type TradingState } from "../../ocd/trading.ts";
 import { OPEN_CHART_SETTINGS } from "./settings-event.ts";
-import { TradingGuard, TRADING_STATE_EVENT } from "../../ocd/TradingGuard.tsx";
+import { TRADING_STATE_EVENT, TradingLockControl } from "../../ocd/TradingLockControl.tsx";
 
 type ConfirmableOrder = NonNullable<ConfirmOrderState>;
 
@@ -374,7 +374,7 @@ function GenericOrderPanel({
       <div className="flex flex-col h-full" data-testid="order-form">
         <div className="flex items-center justify-between px-3 py-2 border-b border-border/60 bg-card">
           <div className="flex items-center gap-1.5">
-            <TradingGuard variant="panel" />
+            <TradingLockControl baseUrl="" variant="panel" />
             <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
               New Order
             </h3>
@@ -404,7 +404,7 @@ function GenericOrderPanel({
     <div className="flex flex-col h-full" data-testid="order-form">
       <div className="flex items-center justify-between px-3 py-2 border-b border-border/60 bg-card">
         <div className="flex items-center gap-1.5">
-          <TradingGuard variant="panel" />
+          <TradingLockControl baseUrl="" variant="panel" />
           <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             New Order
           </h3>

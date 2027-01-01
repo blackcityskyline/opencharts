@@ -28,9 +28,14 @@ function isMode(value: unknown): value is WorkspaceMode {
 
 function modeFromHash(): WorkspaceMode | null {
   if (typeof window === "undefined") return null;
-  const raw = decodeURIComponent(window.location.hash.replace(/^#\/?/, "").split(/[/?]/)[0] ?? "")
-    .trim()
-    .toLowerCase();
+  const fragment = window.location.hash.replace(/^#\/?/, "").split(/[/?]/)[0] ?? "";
+  let raw = fragment;
+  try {
+    raw = decodeURIComponent(fragment);
+  } catch {
+    return null;
+  }
+  raw = raw.trim().toLowerCase();
   return isMode(raw) ? raw : null;
 }
 
@@ -63,8 +68,16 @@ export function useWorkspaceMode(): {
 
   useEffect(() => {
     const onHash = () => {
-      const next = modeFromHash();
-      if (!next) return;
+      const fromHash = modeFromHash();
+      const saved = readTraderPrefs(userId)[MODE_PREF];
+      const next = fromHash ?? (isMode(saved) ? saved : "trading");
+      if (!fromHash) {
+        window.history.replaceState(
+          null,
+          "",
+          `${window.location.pathname}${window.location.search}#${next}`,
+        );
+      }
       setModeState(next);
       const prefs = readTraderPrefs(userId);
       if (prefs[MODE_PREF] !== next) {
@@ -77,19 +90,32 @@ export function useWorkspaceMode(): {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.repeat || event.ctrlKey || event.metaKey || !event.altKey) return;
-      const hit = MODES.find((item) => item.key === event.key);
-      if (!hit) return;
-      const target = event.target as HTMLElement | null;
       if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable)
+        event.repeat ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey ||
+        !event.altKey ||
+        event.defaultPrevented ||
+        event.isComposing
       ) {
         return;
       }
+      const digit = event.code === "Digit1" ? "1" : event.code === "Digit2" ? "2" : event.code === "Digit3" ? "3" : event.code === "Digit4" ? "4" : event.key;
+      const hit = MODES.find((item) => item.key === digit);
+      if (!hit) return;
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable ||
+          target.closest('[role="dialog"]') !== null)
+      ) {
+        return;
+      }
+      if (document.querySelector('[role="dialog"]')) return;
       event.preventDefault();
       setMode(hit.id);
     };
@@ -98,7 +124,8 @@ export function useWorkspaceMode(): {
   }, [setMode]);
 
   useEffect(() => {
-    if (modeFromHash() == null && mode !== "trading") {
+    const fromHash = modeFromHash();
+    if ((fromHash == null && mode !== "trading") || (window.location.hash && fromHash == null)) {
       window.history.replaceState(
         null,
         "",

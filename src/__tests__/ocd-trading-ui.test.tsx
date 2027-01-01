@@ -257,7 +257,8 @@ describe("the trading guard", () => {
 
     await screen.findByRole("button", { name: "Trading locked" });
     await user.click(screen.getByRole("button", { name: "Trading settings" }));
-    await user.click(screen.getByRole("button", { name: "Profile and security" }));
+    await screen.findByRole("dialog", { name: "Settings" });
+    await user.click(await screen.findByRole("button", { name: "Profile and security" }));
 
     await screen.findByText("owner");
     expect(screen.getByText("This device", { exact: false })).toBeTruthy();
@@ -300,7 +301,8 @@ describe("the trading guard", () => {
 
     await screen.findByRole("button", { name: "Trading locked" });
     await user.click(screen.getByRole("button", { name: "Trading settings" }));
-    await user.click(screen.getByRole("button", { name: "Add account" }));
+    await screen.findByRole("dialog", { name: "Settings" });
+    await user.click(await screen.findByRole("button", { name: "Add account" }));
     await user.type(screen.getByLabelText("Label"), "FTMO 100k");
     // Not ctrader: that platform has its own form (50.2), this test is the
     // generic account CRUD.
@@ -339,6 +341,7 @@ describe("the trading guard", () => {
 
     await screen.findByRole("button", { name: "Trading locked" });
     await user.click(screen.getByRole("button", { name: "Trading settings" }));
+    await screen.findByRole("dialog", { name: "Settings" });
     await screen.findByText(/Global default — box \(socks5h\)/);
     // The plain-words warning sits with the editor, not in a doc only.
     expect(screen.getByText(/does not check or decide that/)).toBeTruthy();
@@ -387,6 +390,7 @@ describe("the agents tab (51.5)", () => {
 
     await screen.findByRole("button", { name: "Trading locked" });
     await user.click(screen.getByRole("button", { name: "Trading settings" }));
+    await screen.findByRole("dialog", { name: "Settings" });
     await user.click(screen.getByRole("button", { name: "Tokens" }));
 
     await screen.findByText("Claude");
@@ -431,6 +435,7 @@ describe("agent quotas and stop-all (64.4)", () => {
 
     await screen.findByRole("button", { name: "Trading locked" });
     await user.click(screen.getByRole("button", { name: "Trading settings" }));
+    await screen.findByRole("dialog", { name: "Settings" });
     await user.click(screen.getByRole("button", { name: "Tokens" }));
     await screen.findByText("Claude");
     expect(screen.getByText("40% used")).toBeTruthy();
@@ -450,6 +455,7 @@ describe("the connection page (51.8)", () => {
 
     await screen.findByRole("button", { name: "Trading unlocked" });
     await user.click(screen.getByRole("button", { name: "Trading settings" }));
+    await screen.findByRole("dialog", { name: "Settings" });
     await user.click(screen.getByRole("button", { name: "Tokens" }));
 
     expect(screen.getByText("http://ocd.test/mcp")).toBeTruthy();
@@ -499,7 +505,8 @@ describe("the cTrader account form (50.2)", () => {
   async function openForm(user: ReturnType<typeof userEvent.setup>) {
     await screen.findByRole("button", { name: "Trading locked" });
     await user.click(screen.getByRole("button", { name: "Trading settings" }));
-    await user.click(screen.getByRole("button", { name: "Add account" }));
+    await screen.findByRole("dialog", { name: "Settings" });
+    await user.click(await screen.findByRole("button", { name: "Add account" }));
     await user.type(screen.getByLabelText("Label"), "Pepperstone demo");
     await user.selectOptions(screen.getByLabelText("Platform"), "ctrader");
   }
@@ -559,7 +566,8 @@ describe("the cTrader account form (50.2)", () => {
     const view = render(<TradingGuard baseUrl="http://ocd.test" />);
     await screen.findByRole("button", { name: "Trading locked" });
     await user.click(screen.getByRole("button", { name: "Trading settings" }));
-    await user.click(screen.getByRole("button", { name: "Add account" }));
+    await screen.findByRole("dialog", { name: "Settings" });
+    await user.click(await screen.findByRole("button", { name: "Add account" }));
     await user.type(screen.getByLabelText("Label"), "Draft");
     await user.selectOptions(screen.getByLabelText("Platform"), "ctrader");
     await user.type(screen.getByLabelText("Client ID"), "app-1");
@@ -573,7 +581,8 @@ describe("the cTrader account form (50.2)", () => {
     const second = render(<TradingGuard baseUrl="http://ocd.test" />);
     await screen.findByRole("button", { name: "Trading locked" });
     await user.click(screen.getByRole("button", { name: "Trading settings" }));
-    await user.click(screen.getByRole("button", { name: "Add account" }));
+    await screen.findByRole("dialog", { name: "Settings" });
+    await user.click(await screen.findByRole("button", { name: "Add account" }));
     await user.type(screen.getByLabelText("Label"), "Saved");
     await user.selectOptions(screen.getByLabelText("Platform"), "ctrader");
     await user.type(screen.getByLabelText("Client ID"), "app-2");
@@ -610,6 +619,7 @@ describe("the cTrader account form (50.2)", () => {
 
     await screen.findByRole("button", { name: "Trading locked" });
     await user.click(screen.getByRole("button", { name: "Trading settings" }));
+    await screen.findByRole("dialog", { name: "Settings" });
     await screen.findByText("Pepperstone");
     await user.click(screen.getByRole("button", { name: "Reconnect" }));
     await user.click(screen.getByRole("button", { name: "Connect with cTrader" }));
@@ -644,6 +654,7 @@ describe("the cTrader account form (50.2)", () => {
 
     await screen.findByRole("button", { name: "Trading locked" });
     await user.click(screen.getByRole("button", { name: "Trading settings" }));
+    await screen.findByRole("dialog", { name: "Settings" });
     await screen.findByText("Pepperstone");
     expect(screen.getByText("connected")).toBeTruthy();
     expect(screen.getByText(/login 1001/)).toBeTruthy();
@@ -664,6 +675,7 @@ describe("the settings dialog stays reachable", () => {
 
     await screen.findByRole("button", { name: "Trading locked" });
     await user.click(screen.getByRole("button", { name: "Trading settings" }));
+    await screen.findByRole("dialog", { name: "Settings" });
     expect(
       await screen.findByText(/OCD_GATEWAY_PLAIN_NETS.*OCD_OPEN_NETS.*wss:\/\/ needs neither/),
     ).toBeTruthy();
@@ -676,6 +688,7 @@ describe("the settings dialog stays reachable", () => {
 
     await screen.findByRole("button", { name: "Trading locked" });
     await user.click(screen.getByRole("button", { name: "Trading settings" }));
+    await screen.findByRole("dialog", { name: "Settings" });
     expect(await screen.findByRole("heading", { name: "Settings" })).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());

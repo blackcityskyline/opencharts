@@ -1,3 +1,4 @@
+/* eslint-disable react-refresh/only-export-components */
 import {
   useEffect,
   useRef,
@@ -45,7 +46,9 @@ export function PanelResizeHandle({
 }: PanelResizeHandleProps) {
   const cleanup = useRef<(() => void) | null>(null);
   const latest = useRef(value);
-  latest.current = value;
+  useEffect(() => {
+    latest.current = value;
+  }, [value]);
 
   useEffect(() => () => cleanup.current?.(), []);
 

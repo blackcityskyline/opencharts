@@ -45,6 +45,7 @@ export type SettingsSection = TabId | AccountSection;
 export interface SettingsHubProps {
   open: boolean;
   initialSection?: SettingsSection;
+  defaultSection?: SettingsSection;
   onClose: () => void;
   baseUrl?: string;
   selectedSymbol?: string;
@@ -132,6 +133,7 @@ function messageOf(error: unknown): string {
 export function SettingsHub({
   open,
   initialSection,
+  defaultSection,
   onClose,
   baseUrl,
   selectedSymbol,
@@ -159,7 +161,7 @@ export function SettingsHub({
   const firstVisible = ALL_SECTIONS.find(visible) ?? "appearance";
 
   const [section, setSection] = useState<SettingsSection>(() => {
-    const requested = initialSection ?? rememberedSection(userId);
+    const requested = initialSection ?? rememberedSection(userId) ?? defaultSection;
     return requested && visible(requested) ? requested : firstVisible;
   });
 

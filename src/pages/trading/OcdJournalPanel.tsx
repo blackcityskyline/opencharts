@@ -24,7 +24,22 @@ import { JournalImportDialog } from "./JournalImportDialog.tsx";
 import { useAuthStore } from "../../services/store.tsx";
 import { readTraderPrefs, writeTraderPrefs } from "../../hooks/useTraderPreferences.ts";
 
-const JOURNAL_VIEW_PREF = "workspace_journal_account";
+const JOURNAL_VIEW_PREF = "workspace_journal_view";
+
+function readJournalView(userId?: string | null): Record<string, unknown> {
+  try {
+    const raw = readTraderPrefs(userId)[JOURNAL_VIEW_PREF];
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function savedString(view: Record<string, unknown>, key: string, fallback: string): string {
+  return typeof view[key] === "string" ? (view[key] as string) : fallback;
+}
 
 const GROUPINGS = ["none", "tag", "session", "weekday", "hour", "symbol", "setup", "account", "month"] as const;
 
@@ -151,29 +166,48 @@ export function OcdJournalPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [account, setAccount] = useState(
-    () => readTraderPrefs(userId)[JOURNAL_VIEW_PREF] || "all",
+  const [initialView] = useState(() => readJournalView(userId));
+  const [account, setAccount] = useState(() =>
+    savedString(initialView, "account", "all"),
   );
-  const [symbol, setSymbol] = useState("");
-  const [side, setSide] = useState("");
-  const [result, setResult] = useState("");
-  const [source, setSource] = useState("");
-  const [setup, setSetup] = useState("");
-  const [tag, setTag] = useState("");
-  const [starred, setStarred] = useState(false);
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
-  const [groupBy, setGroupBy] = useState<(typeof GROUPINGS)[number]>("none");
+  const [symbol, setSymbol] = useState(() => savedString(initialView, "symbol", ""));
+  const [side, setSide] = useState(() => savedString(initialView, "side", ""));
+  const [result, setResult] = useState(() => savedString(initialView, "result", ""));
+  const [source, setSource] = useState(() => savedString(initialView, "source", ""));
+  const [setup, setSetup] = useState(() => savedString(initialView, "setup", ""));
+  const [tag, setTag] = useState(() => savedString(initialView, "tag", ""));
+  const [starred, setStarred] = useState(() => initialView.starred === true);
+  const [from, setFrom] = useState(() => savedString(initialView, "from", ""));
+  const [to, setTo] = useState(() => savedString(initialView, "to", ""));
+  const [groupBy, setGroupBy] = useState<(typeof GROUPINGS)[number]>(() => {
+    const saved = savedString(initialView, "groupBy", "none");
+    return (GROUPINGS as readonly string[]).includes(saved)
+      ? (saved as (typeof GROUPINGS)[number])
+      : "none";
+  });
   const [openTrade, setOpenTrade] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [version, setVersion] = useState(0);
 
   useEffect(() => {
+    const view = JSON.stringify({
+      account,
+      symbol,
+      side,
+      result,
+      source,
+      setup,
+      tag,
+      starred,
+      from,
+      to,
+      groupBy,
+    });
     const prefs = readTraderPrefs(userId);
-    if (prefs[JOURNAL_VIEW_PREF] !== account) {
-      writeTraderPrefs({ ...prefs, [JOURNAL_VIEW_PREF]: account }, userId);
+    if (prefs[JOURNAL_VIEW_PREF] !== view) {
+      writeTraderPrefs({ ...prefs, [JOURNAL_VIEW_PREF]: view }, userId);
     }
-  }, [account, userId]);
+  }, [account, symbol, side, result, source, setup, tag, starred, from, to, groupBy, userId]);
 
   useEffect(() => {
     let cancelled = false;

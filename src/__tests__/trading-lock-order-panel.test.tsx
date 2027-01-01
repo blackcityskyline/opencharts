@@ -64,6 +64,7 @@ function installServer() {
           return json({ error: { code: "wrong_pin", message: "wrong PIN" } }, 403);
         }
         server.unlocked = true;
+        server.killSwitch = false;
         return json({ ok: true, idleSecs: 900 });
       }
       if (url.endsWith("/api/trading/lock") && method === "POST") {
@@ -206,6 +207,25 @@ describe("trading lock in the order panel (75.2)", () => {
     await user.click(within(secondMenu).getByRole("menuitem", { name: "Kill switch" }));
     await waitFor(() => expect(server.killCalls).toBe(1));
     expect(await within(form).findByRole("button", { name: "Kill switch on" })).toBeTruthy();
+  });
+
+  it("recovers from the kill switch with the PIN in the same menu", async () => {
+    const server = installServer();
+    server.unlocked = false;
+    server.killSwitch = true;
+    const user = userEvent.setup();
+    renderOrderPanel();
+    const form = screen.getByTestId("order-form");
+    await user.click(await within(form).findByRole("button", { name: "Kill switch on" }));
+    const menu = await screen.findByRole("menu");
+    await user.click(within(menu).getByRole("menuitem", { name: "Unlock with PIN" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByLabelText("PIN"), "123456");
+    await user.click(within(dialog).getByRole("button", { name: "Unlock" }));
+    await waitFor(() =>
+      expect(within(form).getByRole("button", { name: "Trading unlocked" })).toBeTruthy(),
+    );
+    expect(server.killSwitch).toBe(false);
   });
 
   it("keeps lock text out of the top bar and shows a red kill glyph there", async () => {

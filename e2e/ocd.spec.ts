@@ -147,8 +147,9 @@ test("top-bar settings and chart right-click open the same window", async ({ pag
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Settings" });
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole("heading", { name: "Trading accounts" })).toBeVisible();
   await expect(dialog.getByText("Access", { exact: true })).toBeVisible();
+  await dialog.getByRole("button", { name: "Trading accounts" }).click();
+  await expect(dialog.getByRole("heading", { name: "Trading accounts" })).toBeVisible();
   await closeChartSettings(page);
   await expect(dialog).toHaveCount(0);
 
@@ -265,7 +266,7 @@ test("creating a PIN requires a matching Repeat PIN", async ({ page }) => {
   await expect(locked).toBeVisible({ timeout: 30_000 });
   await locked.click();
   const dialog = page.getByRole("dialog").last();
-  await dialog.getByLabel("PIN").fill("123456");
+  await dialog.getByLabel("PIN", { exact: true }).fill("123456");
   await dialog.getByLabel("Repeat PIN").fill("654321");
   await expect(dialog.getByText("PINs do not match")).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Set PIN" })).toBeDisabled();
@@ -383,7 +384,7 @@ test("a paper order lands in the journal", async ({ page }) => {
 
   await page.reload();
   await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 60_000 });
-  await page.getByRole("button", { name: /^Journal/ }).click();
+  await page.getByTestId("bottom-panel").getByRole("button", { name: "Journal" }).click();
   // 73.15 keeps paper fills out of the all-accounts default view; an explicit
   // account filter asks for them.
   await page.getByLabel("Account").selectOption(account.id);
@@ -586,32 +587,34 @@ test("the top bar groups its actions into dropdowns", async ({ page }) => {
 
 test("the mode switcher changes workspace, hash and survives reload", async ({ page }) => {
   await login(page);
+  const modes = page.getByTestId("terminal-toolbar");
   for (const name of ["Trading", "Lab", "Journal", "Settings"]) {
-    await expect(page.getByRole("button", { name, exact: true })).toBeVisible();
+    await expect(modes.getByRole("button", { name, exact: true })).toBeVisible();
   }
-  await page.getByRole("button", { name: "Lab", exact: true }).click();
+  await modes.getByRole("button", { name: "Lab", exact: true }).click();
   await expect(page).toHaveURL(/#lab$/);
   await expect(page.getByText(/No lab accounts yet/)).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("heading", { name: "Experiments" })).toBeVisible();
   await page.reload();
   await expect(page.getByText(/No lab accounts yet/)).toBeVisible({ timeout: 60_000 });
   await expect(page).toHaveURL(/#lab$/);
 
-  await page.getByRole("button", { name: "Journal", exact: true }).click();
+  await modes.getByRole("button", { name: "Journal", exact: true }).click();
   await expect(page).toHaveURL(/#journal$/);
   await expect(page.getByLabel("Account")).toBeVisible({ timeout: 30_000 });
-  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await modes.getByRole("button", { name: "Settings", exact: true }).click();
   const settings = page.getByRole("dialog", { name: "Settings" });
   await expect(settings).toBeVisible();
   await expect(page).toHaveURL(/#settings$/);
   await settings.getByRole("button", { name: "Close" }).click();
   await expect(page).toHaveURL(/#journal$/);
 
-  await page.getByRole("button", { name: "Trading", exact: true }).click();
+  await modes.getByRole("button", { name: "Trading", exact: true }).click();
   await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 30_000 });
   await expect(page).toHaveURL(/#trading$/);
   await page.keyboard.press("Alt+2");
   await expect(page).toHaveURL(/#lab$/);
-  await page.getByRole("button", { name: "Trading", exact: true }).click();
+  await modes.getByRole("button", { name: "Trading", exact: true }).click();
   await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 30_000 });
 });
 

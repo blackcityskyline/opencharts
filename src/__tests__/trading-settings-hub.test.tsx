@@ -126,6 +126,7 @@ async function openSettings() {
   const user = userEvent.setup();
   render(<TradingGuard baseUrl="http://ocd.test" />);
   await user.click(await screen.findByRole("button", { name: "Trading settings" }));
+  await screen.findByRole("dialog", { name: "Settings" });
   return user;
 }
 

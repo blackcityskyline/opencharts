@@ -156,6 +156,7 @@ describe("open network password session", () => {
 
     await screen.findByRole("button", { name: "Trading locked" });
     await user.click(screen.getByRole("button", { name: "Trading settings" }));
+    await screen.findByRole("dialog", { name: "Settings" });
     await user.click(screen.getByRole("button", { name: "Profile and security" }));
     expect(await screen.findByText(OPEN_MESSAGE)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Sign in with password" })).toBeInTheDocument();
@@ -169,6 +170,7 @@ describe("open network password session", () => {
 
     await screen.findByRole("button", { name: "Trading locked" });
     await user.click(screen.getByRole("button", { name: "Trading settings" }));
+    await screen.findByRole("dialog", { name: "Settings" });
     await user.click(screen.getByRole("button", { name: "Profile and security" }));
     expect(screen.queryByText(OPEN_MESSAGE)).toBeNull();
     await user.click(screen.getByRole("button", { name: "Sign out" }));
@@ -221,6 +223,7 @@ describe("session_required outside the trading guard", () => {
     render(<TradingGuard baseUrl="http://ocd.test" />);
     await screen.findByRole("button", { name: "Trading locked" });
     await user.click(screen.getByRole("button", { name: "Trading settings" }));
+    await screen.findByRole("dialog", { name: "Settings" });
     await user.click(screen.getByRole("button", { name: "Profile and security" }));
     await user.click(screen.getByRole("button", { name: "Sign out" }));
     await waitFor(() => expect(server.logouts).toBe(1));
