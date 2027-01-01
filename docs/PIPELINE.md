@@ -102,9 +102,9 @@ static site; the server image is only rebuilt when `server/**` changes.
   the symbol, the timeframe, the mode name and a few primary actions, at most 12
   characters; no row of text buttons; groups live in dropdowns that show the hotkey
   beside every item. A UI step's e2e opens the page at **1360×760** and at
-  **1920×1080** and asserts numbers: the number of top-bar rows, the height of each,
-  no horizontal overflow, no visible button label longer than 12 characters, and
-  takes a screenshot named in the report. Reference screenshots from other products
+  **1920×1080** and asserts numbers: exactly two top-bar rows, no horizontal
+  overflow, no visible button label longer than 12 characters, and takes a
+  screenshot named in the report. Reference screenshots from other products
   show the kind of design wanted; they are not copied: no same layout, icons, wording
   or branding, and nothing from them enters the repository.
 - Sized for a flash model: one concern, few files, the test named. When in
