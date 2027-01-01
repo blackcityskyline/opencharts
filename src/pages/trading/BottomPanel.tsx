@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, lazy, Suspense, useSyncExternalStore } from "react";
-import { BookOpen, Clock, FlaskConical, Globe, History, Newspaper, TrendingUp, Wallet } from "lucide-react";
+import { BookOpen, Clock, Globe, History, Newspaper, TrendingUp, Wallet } from "lucide-react";
 import { useAuthStore } from "../../services/store.tsx";
 import { useTradingStore } from "../../services/store.tsx";
 import {
@@ -46,9 +46,6 @@ type ClosedWithPlatformFee = ClosedPosition & { platformFee?: number };
 const OcdJournalPanel = lazy(() =>
   import("./OcdJournalPanel.tsx").then((module) => ({ default: module.OcdJournalPanel })),
 );
-const LabPanel = lazy(() =>
-  import("./LabPanel.tsx").then((module) => ({ default: module.LabPanel })),
-);
 const CalendarPanel = lazy(() =>
   import("./CalendarPanel.tsx").then((module) => ({ default: module.CalendarPanel })),
 );
@@ -77,7 +74,6 @@ export interface BottomPanelProps {
     | "history"
     | "accounts"
     | "journal"
-    | "lab"
     | "calendar"
     | "news"
     | "transactions";
@@ -88,8 +84,7 @@ export interface BottomPanelProps {
       | "history"
       | "accounts"
       | "journal"
-      | "lab"
-      | "calendar"
+        | "calendar"
       | "news"
       | "transactions",
   ) => void;
@@ -435,7 +430,6 @@ export function BottomPanel({
       icon: BookOpen,
       count: journalEntries.length,
     },
-    { key: "lab", label: "Lab", icon: FlaskConical },
     { key: "calendar", label: "Calendar", icon: Globe },
     { key: "news", label: "News", icon: Newspaper },
   ];
@@ -443,8 +437,7 @@ export function BottomPanel({
   const hyperliquid = isHyperliquidMode();
   const visibleTabs = tabs.filter((t) => {
     if (hyperliquid && (t.key === "calendar" || t.key === "news")) return false;
-    if ((t.key === "lab" || t.key === "accounts" || t.key === "transactions") && !isOcd)
-      return false;
+    if ((t.key === "accounts" || t.key === "transactions") && !isOcd) return false;
     return true;
   });
 
@@ -607,11 +600,6 @@ export function BottomPanel({
               }
               onDeleteEntry={onDeleteJournal}
             />
-          </Suspense>
-        )}
-        {tab === "lab" && import.meta.env.VITE_OCD === "1" && (
-          <Suspense fallback={<PanelSkeleton />}>
-            <LabPanel />
           </Suspense>
         )}
         {tab === "calendar" && (

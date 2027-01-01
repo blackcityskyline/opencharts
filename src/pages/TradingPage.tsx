@@ -18,6 +18,7 @@ import { TradingOverlays } from "../components/trading/TradingOverlays.tsx";
 import { chartThemeFor, REPLAY_ENABLED } from "./trading/constants.ts";
 import { collectAlerts, withoutAlert } from "./trading/alerts-view.ts";
 import { toggleReplayArming } from "./trading/replay-actions.ts";
+import { cancelSend } from "../lib/trade-actions.ts";
 import { WatchlistPanel } from "./trading/WatchlistPanel.tsx";
 import { PanelSkeleton } from "../components/ui/panel-skeleton.tsx";
 import { hexToHslTriplet } from "./trading/utils.ts";
@@ -183,7 +184,6 @@ type BottomTab =
   | "transactions"
   | "accounts"
   | "journal"
-  | "lab"
   | "calendar"
   | "news";
 type RightPanelTab = "order" | "dom" | "positions" | "watchlist" | "alerts" | "news" | "tv-analysis";
@@ -204,7 +204,6 @@ const BOTTOM_TABS: BottomTab[] = [
   "transactions",
   "accounts",
   "journal",
-  "lab",
   "calendar",
   "news",
 ];
@@ -365,6 +364,10 @@ export function TradingPage() {
   /** 61.2 `ui.zen`: hide every panel without touching the saved layout. */
   const [zen, setZen] = useState(() => readPanelsCache().zen ?? false);
   const { mode, setMode } = useWorkspaceMode();
+  useEffect(() => {
+    // A preview staged in one workspace must never confirm in another.
+    cancelSend();
+  }, [mode]);
   const [labAccountId, setLabAccountId] = useState<string | null>(
     () => readTraderPrefs(viewerId).workspace_lab_account || null,
   );
@@ -614,21 +617,20 @@ export function TradingPage() {
                     onRedoDrawing={redoDrawing}
                     magnetMode={chartPrefs.magnetMode}
                     stayInDrawingMode={chartPrefs.stayInDrawingMode}
-                    positions={chartPositions}
-                    orders={chartOrders}
+                    positions={[]}
+                    orders={[]}
                     tick={replayCandles ? undefined : tick}
                     liveCandle={replayCandles ? undefined : liveCandle}
                     pipDigits={pipDigits}
                     symbolInfo={symbolInfo}
-                    onModifyPosition={handleChartModifyPosition}
                     replayTradeEvents={replayTradeEvents}
                     isReplaying={isReplaying}
                     activePlugins={activePlugins}
                     onTogglePlugin={handleTogglePlugin}
-                    accountEquity={account?.equity ?? account?.balance ?? 0}
-                    accountId={activeAccountId}
+                    accountEquity={0}
+                    accountId={null}
                     labAccountId={labAccountId}
-                    onQuickOrder={handleQuickOrder}
+                    labWorkspace
                     onClearDrawings={clearDrawings}
                     onClearIndicators={handleClearIndicators}
                     onUpdateIndicator={updateIndicator}

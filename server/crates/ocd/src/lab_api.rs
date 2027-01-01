@@ -122,7 +122,7 @@ pub async fn get(
     }
     let store = BrokerStore::new(state.pool.clone());
     let cell = state.paper().broker(&store, &id).await?;
-    let (balance, equity, initial, positions, orders, unpriced) = {
+    let (balance, equity, initial, positions, orders, unpriced, currency) = {
         let broker = cell.lock().await;
         let (balance, equity, unpriced) = broker
             .balance(&id)
@@ -135,6 +135,7 @@ pub async fn get(
             broker.positions(&id),
             broker.orders(&id),
             unpriced,
+            broker.currency().to_owned(),
         )
     };
 
@@ -170,6 +171,7 @@ pub async fn get(
 
     Ok(Json(json!({
         "account": accounts::view(&state, account).await,
+        "currency": currency,
         "balance": balance,
         "equity": equity,
         "initialBalance": initial,
@@ -370,11 +372,39 @@ pub async fn clone(
     Ok(created)
 }
 
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoteBody {
     pub body: String,
+}
+
+async fn note_lab(state: &AppState, user_id: i64, id: &str) -> Result<(), ApiError> {
+    let account = accounts::require(&state.pool, Some(user_id), id).await?;
+    if account.platform != "paper" {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "only a paper account has lab notes",
+        ));
+    }
+    Ok(())
+}
+
+fn note_text(body: NoteBody) -> Result<String, ApiError> {
+    let text = body.body.trim();
+    if text.is_empty() {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "bad_request",
+            "a note needs a body",
+        ));
+    }
+    Ok(text.to_owned())
+}
+
+fn parse_note_id(raw: &str) -> Result<i64, ApiError> {
+    raw.parse()
+        .map_err(|_| ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such note"))
 }
 
 /// `POST /api/accounts/{id}/notes`: add a dated note to a lab account.
@@ -385,29 +415,15 @@ pub async fn add_note(
     Json(body): Json<NoteBody>,
 ) -> Result<Json<Value>, ApiError> {
     let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
-    let account = accounts::require(&state.pool, Some(user_id), &id).await?;
-    if account.platform != "paper" {
-        return Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "bad_request",
-            "only a paper account has lab notes",
-        ));
-    }
-    let text = body.body.trim();
-    if text.is_empty() {
-        return Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "bad_request",
-            "a note needs a body",
-        ));
-    }
+    note_lab(&state, user_id, &id).await?;
+    let text = note_text(body)?;
     let ts = state.clock_now();
     let result = sqlx::query(
         "INSERT INTO lab_journal (account_id, ts, kind, body, user_id) VALUES (?, ?, 'note', ?, ?)",
     )
     .bind(&id)
     .bind(ts)
-    .bind(text)
+    .bind(&text)
     .bind(user_id)
     .execute(&state.pool)
     .await
@@ -427,30 +443,14 @@ pub async fn edit_note(
     Json(body): Json<NoteBody>,
 ) -> Result<Json<Value>, ApiError> {
     let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
-    let account = accounts::require(&state.pool, Some(user_id), &id).await?;
-    if account.platform != "paper" {
-        return Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "bad_request",
-            "only a paper account has lab notes",
-        ));
-    }
-    let text = body.body.trim();
-    if text.is_empty() {
-        return Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "bad_request",
-            "a note needs a body",
-        ));
-    }
-    let note_id: i64 = note_id.parse().map_err(|_| {
-        ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such note")
-    })?;
+    note_lab(&state, user_id, &id).await?;
+    let text = note_text(body)?;
+    let note_id = parse_note_id(&note_id)?;
     let changed = sqlx::query(
         "UPDATE lab_journal SET body = ? \
          WHERE id = ? AND account_id = ? AND user_id = ? AND kind = 'note'",
     )
-    .bind(text)
+    .bind(&text)
     .bind(note_id)
     .bind(&id)
     .bind(user_id)
@@ -470,7 +470,9 @@ pub async fn edit_note(
         .fetch_one(&state.pool)
         .await
         .map_err(ApiError::internal)?;
-    Ok(Json(json!({ "id": note_id.to_string(), "ts": ts, "body": text })))
+    Ok(Json(
+        json!({ "id": note_id.to_string(), "ts": ts, "body": text }),
+    ))
 }
 
 /// `DELETE /api/accounts/{id}/notes/{noteId}`: remove an account note.
@@ -480,17 +482,8 @@ pub async fn delete_note(
     Path((id, note_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, ApiError> {
     let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
-    let account = accounts::require(&state.pool, Some(user_id), &id).await?;
-    if account.platform != "paper" {
-        return Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "bad_request",
-            "only a paper account has lab notes",
-        ));
-    }
-    let note_id: i64 = note_id.parse().map_err(|_| {
-        ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such note")
-    })?;
+    note_lab(&state, user_id, &id).await?;
+    let note_id = parse_note_id(&note_id)?;
     let changed = sqlx::query(
         "DELETE FROM lab_journal \
          WHERE id = ? AND account_id = ? AND user_id = ? AND kind = 'note'",

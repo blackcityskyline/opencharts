@@ -1,5 +1,5 @@
 import { act, render, waitFor } from "@testing-library/react";
-import { useState, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useState, type Dispatch, type SetStateAction } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DrawingLine } from "@/pages/trading/constants";
 import {
@@ -197,12 +197,19 @@ describe("the lab position tool controller (78.4)", () => {
   it("arms a pending order on the lab account, modifies it when lines move, and records close R", async () => {
     const server: Server = { orders: [], positions: [], trades: [], calls: [] };
     install(server);
-    let drawings: DrawingLine[] = [];
-    let setDrawings: Dispatch<SetStateAction<DrawingLine[]>> = () => undefined;
+    const probe: {
+      drawings: DrawingLine[];
+      setDrawings: Dispatch<SetStateAction<DrawingLine[]>>;
+    } = {
+      drawings: [],
+      setDrawings: () => undefined,
+    };
     function Probe() {
       const [value, setValue] = useState<DrawingLine[]>([position()]);
-      drawings = value;
-      setDrawings = setValue;
+      useEffect(() => {
+        probe.drawings = value;
+        probe.setDrawings = setValue;
+      }, [value]);
       return (
         <LabPositionTradeController
           accountId="a1"
@@ -235,12 +242,12 @@ describe("the lab position tool controller (78.4)", () => {
     });
     expect(String(body.idempotencyKey).length).toBeLessThanOrEqual(50);
 
-    await waitFor(() => expect(drawings[0]?.tradeState).toBe("armed"));
-    expect(drawings[0]?.tradeOrderId).toBe("o1");
+    await waitFor(() => expect(probe.drawings[0]?.tradeState).toBe("armed"));
+    expect(probe.drawings[0]?.tradeOrderId).toBe("o1");
 
     // Move the entry line: the working order is modified.
     act(() =>
-      setDrawings((current) =>
+      probe.setDrawings((current) =>
         current.map((one) => (one.id === "pos-1" ? { ...one, price: 1.098 } : one)),
       ),
     );
@@ -266,8 +273,8 @@ describe("the lab position tool controller (78.4)", () => {
       take: 1.11,
     });
     act(() => window.dispatchEvent(new Event(LAB_POSITION_REFRESH_EVENT)));
-    await waitFor(() => expect(drawings[0]?.tradeState).toBe("filled"));
-    expect(drawings[0]?.tradePositionId).toBe("p1");
+    await waitFor(() => expect(probe.drawings[0]?.tradeState).toBe("filled"));
+    expect(probe.drawings[0]?.tradePositionId).toBe("p1");
 
     // Position closes at TP: the trade's R is shown on the closed tool.
     server.positions = [];
@@ -292,9 +299,9 @@ describe("the lab position tool controller (78.4)", () => {
       },
     ];
     act(() => window.dispatchEvent(new Event(LAB_POSITION_REFRESH_EVENT)));
-    await waitFor(() => expect(drawings[0]?.tradeState).toBe("closed"));
-    expect(drawings[0]?.tradeResultR).toBe(2);
-    expect(drawings[0]?.exitPrice).toBe(1.11);
+    await waitFor(() => expect(probe.drawings[0]?.tradeState).toBe("closed"));
+    expect(probe.drawings[0]?.tradeResultR).toBe(2);
+    expect(probe.drawings[0]?.exitPrice).toBe(1.11);
   });
 
   it("Fill now sends a market order for the lab account, never a broker", async () => {

@@ -170,7 +170,18 @@ fn apply_one(
 /// Feed one quote to every open managed trade of `symbol`.
 pub async fn tick(state: &AppState, symbol: &str, bid: f64, ask: f64, ts: i64) {
     let tick = Tick { bid, ask, time: ts };
+    let replaying: std::collections::HashSet<String> = sqlx::query_scalar(
+        "SELECT DISTINCT account_id FROM replay_sessions WHERE status = 'active'",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .collect();
     for managed in managed(&state.pool, symbol).await {
+        if replaying.contains(&managed.account_id) {
+            continue;
+        }
         let mut manager = managed.state;
         let actions = manage::on_tick(&mut manager, &tick);
         if actions.is_empty() {

@@ -65,7 +65,7 @@ test.afterEach(async ({ page }) => {
 });
 
 async function login(page: Page): Promise<void> {
-  await page.goto("/");
+  await page.goto("/#trading");
   await page.waitForFunction(
     () => Boolean(document.querySelector("#ocd-password") || document.querySelector("[data-chart-surface]")),
     undefined,
@@ -230,6 +230,44 @@ async function clearAccounts(page: Page): Promise<void> {
     }, row.id);
     expect(status, `deleting account ${row.id}`).toBe(200);
   }
+}
+
+
+async function createPaperAccount(page: Page, label: string): Promise<string> {
+  const created = await postJson(page, "/api/accounts", {
+    label,
+    platform: "paper",
+    mode: "demo",
+    startingBalance: 10_000,
+    currency: "USD",
+    accounting: "netting",
+  });
+  expect(created.status, created.text).toBe(200);
+  return (JSON.parse(created.text) as { id: string }).id;
+}
+
+async function createFixtureAccount(page: Page, label: string): Promise<string> {
+  const created = await postJson(page, "/api/accounts", {
+    label,
+    platform: "fixture",
+    mode: "demo",
+    tradingEnabled: true,
+    credential: "e2e-fixture",
+  });
+  expect(created.status, created.text).toBe(200);
+  return (JSON.parse(created.text) as { id: string }).id;
+}
+
+async function openLabAccount(page: Page, labId: string): Promise<void> {
+  const modes = page.getByTestId("terminal-toolbar");
+  await modes.getByRole("button", { name: "Lab", exact: true }).click();
+  await expect(page).toHaveURL(/#lab$/);
+  const selector = page.getByLabel("Lab account selector");
+  await expect(selector).toBeVisible({ timeout: 30_000 });
+  await selector.selectOption(labId);
+  await expect(page.getByRole("form", { name: "Lab order ticket" })).toBeVisible({
+    timeout: 30_000,
+  });
 }
 
 async function unlockTrading(page: Page): Promise<void> {
@@ -622,24 +660,8 @@ test("the Lab workspace has its own accounts, order flow and history", async ({ 
   await login(page);
   const labLabel = `E2E lab ${RUN}`;
   const brokerLabel = `E2E broker lab ${RUN}`;
-  const lab = await postJson(page, "/api/accounts", {
-    label: labLabel,
-    platform: "paper",
-    mode: "demo",
-    startingBalance: 10_000,
-    currency: "USD",
-    accounting: "netting",
-  });
-  expect(lab.status, lab.text).toBe(200);
-  const labId = (JSON.parse(lab.text) as { id: string }).id;
-  const broker = await postJson(page, "/api/accounts", {
-    label: brokerLabel,
-    platform: "fixture",
-    mode: "demo",
-    tradingEnabled: true,
-    credential: "e2e-fixture",
-  });
-  expect(broker.status, broker.text).toBe(200);
+  const labId = await createPaperAccount(page, labLabel);
+  await createFixtureAccount(page, brokerLabel);
 
   // Pick a symbol no Terminal fill in this run used yet, so the Terminal
   // history check below is unambiguous.
@@ -650,12 +672,8 @@ test("the Lab workspace has its own accounts, order flow and history", async ({ 
   await page.getByRole("dialog", { name: "Symbol search" }).getByRole("button", { name: /^GBPUSD\b/ }).click();
   await expect(search).toHaveCount(0);
 
-  const modes = page.getByTestId("terminal-toolbar");
-  await modes.getByRole("button", { name: "Lab", exact: true }).click();
-  await expect(page).toHaveURL(/#lab$/);
+  await openLabAccount(page, labId);
   const selector = page.getByLabel("Lab account selector");
-  await expect(selector).toBeVisible({ timeout: 30_000 });
-  await selector.selectOption(labId);
   const options = await selector.locator("option").allTextContents();
   expect(options).toContain(labLabel);
   expect(options.join(" ")).not.toContain(brokerLabel);
@@ -671,6 +689,7 @@ test("the Lab workspace has its own accounts, order flow and history", async ({ 
     timeout: 30_000,
   });
 
+  const modes = page.getByTestId("terminal-toolbar");
   await modes.getByRole("button", { name: "Trading", exact: true }).click();
   await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 60_000 });
   await expect(page.getByTestId("order-form")).not.toContainText(labLabel);
@@ -682,23 +701,8 @@ test("the Lab workspace has its own accounts, order flow and history", async ({ 
 test("a replay session records paper trades, keeps them on exit and discards them", async ({ page }) => {
   await login(page);
   const labLabel = `E2E replay lab ${RUN}`;
-  const lab = await postJson(page, "/api/accounts", {
-    label: labLabel,
-    platform: "paper",
-    mode: "demo",
-    startingBalance: 10_000,
-    currency: "USD",
-    accounting: "netting",
-  });
-  expect(lab.status, lab.text).toBe(200);
-  const labId = (JSON.parse(lab.text) as { id: string }).id;
-
-  const modes = page.getByTestId("terminal-toolbar");
-  await modes.getByRole("button", { name: "Lab", exact: true }).click();
-  await expect(page).toHaveURL(/#lab$/);
-  const selector = page.getByLabel("Lab account selector");
-  await selector.selectOption(labId);
-  await expect(page.getByRole("form", { name: "Lab order ticket" })).toBeVisible({ timeout: 30_000 });
+  const labId = await createPaperAccount(page, labLabel);
+  await openLabAccount(page, labId);
 
   const replay = page.getByRole("region", { name: "Lab replay" });
   await replay.getByLabel("Replay start date").click();
@@ -757,24 +761,9 @@ test("a replay session records paper trades, keeps them on exit and discards the
 test("a lab account screen keeps notes, tags and opens a trade on the chart", async ({ page }) => {
   await login(page);
   const labLabel = `E2E lab screen ${RUN}`;
-  const lab = await postJson(page, "/api/accounts", {
-    label: labLabel,
-    platform: "paper",
-    mode: "demo",
-    startingBalance: 10_000,
-    currency: "USD",
-    accounting: "netting",
-  });
-  expect(lab.status, lab.text).toBe(200);
-  const labId = (JSON.parse(lab.text) as { id: string }).id;
-
-  const modes = page.getByTestId("terminal-toolbar");
-  await modes.getByRole("button", { name: "Lab", exact: true }).click();
-  await expect(page).toHaveURL(/#lab$/);
-  const selector = page.getByLabel("Lab account selector");
-  await selector.selectOption(labId);
+  const labId = await createPaperAccount(page, labLabel);
+  await openLabAccount(page, labId);
   const ticket = page.getByRole("form", { name: "Lab order ticket" });
-  await expect(ticket).toBeVisible({ timeout: 30_000 });
 
   await page.getByLabel("Add account tag").fill("swing");
   await page.getByLabel("Add account tag").press("Enter");
@@ -809,25 +798,8 @@ test("a lab account screen keeps notes, tags and opens a trade on the chart", as
 test("the lab position tool opens a paper trade and stays off a broker account", async ({ page }) => {
   await login(page);
   const labLabel = `E2E pos lab ${RUN}`;
-  const lab = await postJson(page, "/api/accounts", {
-    label: labLabel,
-    platform: "paper",
-    mode: "demo",
-    startingBalance: 10_000,
-    currency: "USD",
-    accounting: "netting",
-  });
-  expect(lab.status, lab.text).toBe(200);
-  const labId = (JSON.parse(lab.text) as { id: string }).id;
-  const broker = await postJson(page, "/api/accounts", {
-    label: `E2E pos broker ${RUN}`,
-    platform: "fixture",
-    mode: "demo",
-    tradingEnabled: true,
-    credential: "e2e-fixture",
-  });
-  expect(broker.status, broker.text).toBe(200);
-  const brokerId = (JSON.parse(broker.text) as { id: string }).id;
+  const labId = await createPaperAccount(page, labLabel);
+  const brokerId = await createFixtureAccount(page, `E2E pos broker ${RUN}`);
 
   const drawing = JSON.stringify([
     {
@@ -854,12 +826,7 @@ test("the lab position tool opens a paper trade and stays off a broker account",
   await page.reload();
   await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 60_000 });
 
-  const modes = page.getByTestId("terminal-toolbar");
-  await modes.getByRole("button", { name: "Lab", exact: true }).click();
-  await expect(page).toHaveURL(/#lab$/);
-  const selector = page.getByLabel("Lab account selector");
-  await selector.selectOption(labId);
-  await expect(page.getByRole("form", { name: "Lab order ticket" })).toBeVisible({ timeout: 30_000 });
+  await openLabAccount(page, labId);
 
   // Use as trade arms a working limit at the tool's entry.
   await page.evaluate(() => {

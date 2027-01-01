@@ -100,6 +100,7 @@ export interface LabNote {
 /** `GET /api/lab/accounts/:id`. */
 export interface LabDetail {
   account: LabAccount;
+  currency?: string;
   balance: number;
   equity: number;
   initialBalance: number;

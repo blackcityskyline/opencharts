@@ -3,27 +3,11 @@
 //! the links spine and names the source on every row.
 
 mod support;
-use support::{body, call, session_request};
+use support::{account_header, body, call, login_session, session_request};
 
-use axum::{
-    body::Body,
-    http::{Method, Request, StatusCode},
-};
+use axum::http::{Method, StatusCode};
 use ocd::{AppState, ServerEvent};
 use serde_json::json;
-
-async fn login(state: &AppState) -> String {
-    let response = support::login_response(state).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    support::session_cookie(&response)
-}
-
-fn with_account(mut request: Request<Body>, account: &str) -> Request<Body> {
-    request
-        .headers_mut()
-        .insert("x-ocd-account", account.parse().expect("header"));
-    request
-}
 
 fn quote(state: &AppState, symbol: &str, bid: f64, ask: f64) {
     state.announce(ServerEvent::Tick {
@@ -65,7 +49,7 @@ async fn seed_trade(
 #[tokio::test]
 async fn lab_and_terminal_histories_stay_apart_and_the_journal_reads_both_sources() {
     let state = support::trading_state(&["EURUSD", "GBPUSD"]).await;
-    let session = login(&state).await;
+    let session = login_session(&state).await;
     quote(&state, "EURUSD", 1.0999, 1.1000);
 
     let lab_id = support::paper_account(&state, &session).await;
@@ -91,7 +75,7 @@ async fn lab_and_terminal_histories_stay_apart_and_the_journal_reads_both_source
     // A lab fill through the paper route.
     let placed = call(
         &state,
-        with_account(
+        account_header(
             session_request(
                 Method::POST,
                 "/api/trading/orders",
@@ -108,7 +92,12 @@ async fn lab_and_terminal_histories_stay_apart_and_the_journal_reads_both_source
         ),
     )
     .await;
-    assert_eq!(placed.status(), StatusCode::OK, "{}", support::text(placed).await);
+    assert_eq!(
+        placed.status(),
+        StatusCode::OK,
+        "{}",
+        support::text(placed).await
+    );
 
     // A broker fill row in the ledger; the Terminal route reads it and never
     // the lab row.
@@ -192,7 +181,10 @@ async fn lab_and_terminal_histories_stay_apart_and_the_journal_reads_both_source
         .iter()
         .filter_map(|row| row["source"].as_str())
         .collect();
-    assert!(sources.contains(&"paper") && sources.contains(&"broker"), "{both}");
+    assert!(
+        sources.contains(&"paper") && sources.contains(&"broker"),
+        "{both}"
+    );
 
     // The lab dashboard has its own book: the fill is an open position and the
     // order row is readable there.
@@ -209,9 +201,15 @@ async fn lab_and_terminal_histories_stay_apart_and_the_journal_reads_both_source
         .await,
     )
     .await;
-    assert_eq!(dashboard["positions"].as_array().map(Vec::len), Some(1), "{dashboard}");
+    assert_eq!(
+        dashboard["positions"].as_array().map(Vec::len),
+        Some(1),
+        "{dashboard}"
+    );
     assert!(
-        dashboard["orders"].as_array().is_some_and(|orders| !orders.is_empty()),
+        dashboard["orders"]
+            .as_array()
+            .is_some_and(|orders| !orders.is_empty()),
         "the lab page must expose its own order flow: {dashboard}"
     );
 
@@ -222,7 +220,7 @@ async fn lab_and_terminal_histories_stay_apart_and_the_journal_reads_both_source
         .to_owned();
     let closed = call(
         &state,
-        with_account(
+        account_header(
             session_request(
                 Method::POST,
                 &format!("/api/trading/positions/{position_id}/close"),
@@ -233,7 +231,12 @@ async fn lab_and_terminal_histories_stay_apart_and_the_journal_reads_both_source
         ),
     )
     .await;
-    assert_eq!(closed.status(), StatusCode::OK, "{}", support::text(closed).await);
+    assert_eq!(
+        closed.status(),
+        StatusCode::OK,
+        "{}",
+        support::text(closed).await
+    );
     let finished = body(
         call(
             &state,
@@ -250,7 +253,7 @@ async fn lab_and_terminal_histories_stay_apart_and_the_journal_reads_both_source
     assert!(finished["error"].is_null(), "{finished}");
     let refused = call(
         &state,
-        with_account(
+        account_header(
             session_request(
                 Method::POST,
                 "/api/trading/orders",

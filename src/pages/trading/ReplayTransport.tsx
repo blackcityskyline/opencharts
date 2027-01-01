@@ -298,7 +298,7 @@ export function ReplayTransport({ accountId }: { accountId: string }) {
 
   return (
     <div
-      className="flex items-center justify-center gap-2 border-t border-border bg-card px-3 py-1 text-[var(--replay-text)] shrink-0 select-none"
+      className="flex flex-wrap items-center justify-center gap-2 border-t border-border bg-card px-3 py-1 text-[var(--replay-text)] shrink-0 select-none"
       style={replayChromeVars(theme) as CSSProperties}
       data-replay-transport
     >

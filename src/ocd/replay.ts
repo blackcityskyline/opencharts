@@ -33,10 +33,12 @@ async function call<T>(
   path: string,
   init: RequestInit = {},
 ): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.body) headers.set("content-type", "application/json");
   const response = await fetch(`${baseUrl.replace(/\/+$/, "")}/api${path}`, {
-    credentials: "include",
-    headers: init.body ? { "content-type": "application/json" } : undefined,
     ...init,
+    headers,
+    credentials: "include",
   });
   const payload = (await response.json().catch(() => null)) as
     | (T & { error?: { message?: string } })

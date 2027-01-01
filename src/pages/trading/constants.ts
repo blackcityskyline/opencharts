@@ -530,6 +530,9 @@ export interface DrawingLine {
   targetPrice?: number;
   /** % of account equity risked — drives size/$ readout (default 1). */
   riskPct?: number;
+  /** 78.4: the position trade risk budget can be a percent or money. */
+  riskKind?: "percent" | "amount";
+  riskValue?: number;
   /** Trade capture (42.8): lots and money at risk / at stake. */
   lots?: number;
   riskMoney?: number;
@@ -544,6 +547,8 @@ export interface DrawingLine {
   tradeResultR?: number;
   tradePlacedAt?: number;
   tradeError?: string;
+  tradeJournalId?: string;
+  tradeEntryPrice?: number;
   // ── Price alerts on lines ──
   /** When set, the platform alerts when price crosses this line. */
   alertEnabled?: boolean;

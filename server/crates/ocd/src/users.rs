@@ -58,6 +58,7 @@ pub const OWNED_TABLES: &[&str] = &[
     "script_versions",
     "script_apply_requests",
     "script_alert_fired",
+    "replay_sessions",
 ];
 
 /// Tables that hold the feed's data, the server's own markers, or rows owned
@@ -77,6 +78,7 @@ pub const SYSTEM_TABLES: &[&str] = &[
     "reconciliations",
     "broker_events",
     "broker_unknown_orders",
+    "replay_session_trades",
 ];
 
 /// The owner row for `name`, created on first start, with every pre-account

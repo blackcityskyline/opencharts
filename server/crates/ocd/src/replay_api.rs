@@ -17,9 +17,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::Row;
 
-use crate::{
-    accounts, auth::ApiError, auth::AuthInfo, broker::BrokerStore, paper, AppState,
-};
+use crate::{accounts, auth::ApiError, auth::AuthInfo, broker::BrokerStore, paper, AppState};
 
 fn bad(message: impl Into<String>) -> ApiError {
     ApiError::new(StatusCode::BAD_REQUEST, "bad_request", message)
@@ -92,11 +90,7 @@ fn view(row: SessionRow, trade_count: i64) -> Value {
     })
 }
 
-async fn load(
-    state: &AppState,
-    user_id: i64,
-    id: &str,
-) -> Result<(SessionRow, i64), ApiError> {
+async fn load(state: &AppState, user_id: i64, id: &str) -> Result<(SessionRow, i64), ApiError> {
     let row = sqlx::query_as::<_, SessionRow>(
         "SELECT id, account_id, symbol, session_date, cursor_ts, last_price, status, created_at \
          FROM replay_sessions WHERE id = ? AND user_id = ?",
@@ -107,13 +101,12 @@ async fn load(
     .await
     .map_err(ApiError::internal)?
     .ok_or_else(not_found)?;
-    let trades: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM replay_session_trades WHERE session_id = ?",
-    )
-    .bind(id)
-    .fetch_one(&state.pool)
-    .await
-    .map_err(ApiError::internal)?;
+    let trades: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM replay_session_trades WHERE session_id = ?")
+            .bind(id)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
     Ok((row, trades))
 }
 
@@ -129,7 +122,9 @@ async fn ensure_lab(
 ) -> Result<accounts::StoredAccount, ApiError> {
     let account = accounts::require(&state.pool, Some(user_id), account_id).await?;
     if account.platform != "paper" {
-        return Err(bad("a replay session belongs to a lab (paper) account only"));
+        return Err(bad(
+            "a replay session belongs to a lab (paper) account only",
+        ));
     }
     if account.status == "finished" {
         return Err(ApiError::new(
@@ -434,6 +429,8 @@ pub async fn bars(
         broker.set_leverage(account.leverage);
         if let Some(costs) = cost_override {
             broker.set_costs(costs);
+        } else {
+            broker.set_costs(account.cost_model.clone());
         }
         paper::learn_quotes(&state, &mut broker);
         let mut last_ts = session.cursor_ts.unwrap_or(first_ts);
@@ -442,8 +439,16 @@ pub async fn bars(
             let Some(ts) = stamp_seconds(&bar.t) else {
                 continue;
             };
+            if session.cursor_ts.is_some_and(|cursor| ts < cursor) {
+                // Replay time only moves forward; an out-of-order bar cannot
+                // rewrite a fill or a protective exit already revealed.
+                continue;
+            }
             let prices = [bar.o, bar.h, bar.l, bar.c];
-            if prices.iter().any(|price| !price.is_finite() || *price <= 0.0) {
+            if prices
+                .iter()
+                .any(|price| !price.is_finite() || *price <= 0.0)
+            {
                 continue;
             }
             broker.set_time(ts);
@@ -455,12 +460,7 @@ pub async fn bars(
             last_ts = ts;
             last_price = Some(bar.c);
         }
-        (
-            broker.events(),
-            broker.clone(),
-            last_ts,
-            last_price,
-        )
+        (broker.events(), broker.clone(), last_ts, last_price)
     };
     store
         .save(&session.account_id, &snapshot)
@@ -511,7 +511,8 @@ pub async fn discard(
 ) -> Result<Json<Value>, ApiError> {
     let user_id = handler_user(&state, auth.as_ref().map(|Extension(info)| info)).await?;
     let row = sqlx::query(
-        "SELECT account_id, broker_before FROM replay_sessions WHERE id = ? AND user_id = ?",
+        "SELECT account_id, broker_before, created_at FROM replay_sessions \
+         WHERE id = ? AND user_id = ?",
     )
     .bind(&id)
     .bind(user_id)
@@ -521,24 +522,56 @@ pub async fn discard(
     .ok_or_else(not_found)?;
     let account_id: String = row.get(0);
     let before: String = row.get(1);
-    let trade_ids: Vec<String> = sqlx::query_scalar(
-        "SELECT trade_id FROM replay_session_trades WHERE session_id = ?",
+    let created_at: i64 = row.get(2);
+    let trade_ids: Vec<String> =
+        sqlx::query_scalar("SELECT trade_id FROM replay_session_trades WHERE session_id = ?")
+            .bind(&id)
+            .fetch_all(&state.pool)
+            .await
+            .map_err(ApiError::internal)?;
+
+    // Restore the pre-session book only when nothing else touched the account
+    // since this session began; discarding an old session must not wipe later
+    // live trades or a newer replay.
+    let newer_activity: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM trades t WHERE t.account_id = ? AND t.user_id = ? \
+         AND t.created_at > ? AND NOT EXISTS (\
+           SELECT 1 FROM replay_session_trades rt \
+           WHERE rt.session_id = ? AND rt.trade_id = t.id         )",
     )
+    .bind(&account_id)
+    .bind(user_id)
+    .bind(created_at)
     .bind(&id)
-    .fetch_all(&state.pool)
+    .fetch_one(&state.pool)
     .await
     .map_err(ApiError::internal)?;
-
-    let broker: PaperBroker =
-        serde_json::from_str(&before).map_err(ApiError::internal)?;
+    let newer_session: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM replay_sessions WHERE account_id = ? AND user_id = ? \
+         AND created_at > ? AND id <> ?",
+    )
+    .bind(&account_id)
+    .bind(user_id)
+    .bind(created_at)
+    .bind(&id)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(ApiError::internal)?;
+    let restore = newer_activity == 0 && newer_session == 0;
+    let broker = if restore {
+        Some(serde_json::from_str::<PaperBroker>(&before).map_err(ApiError::internal)?)
+    } else {
+        None
+    };
     let store = BrokerStore::new(state.pool.clone());
-    store
-        .save(&account_id, &broker)
-        .await
-        .map_err(ApiError::internal)?;
-    state.paper().insert(&account_id, broker).await;
 
     let mut tx = state.pool.begin().await.map_err(ApiError::internal)?;
+    if let Some(broker) = &broker {
+        store
+            .save_in(&mut tx, &account_id, broker)
+            .await
+            .map_err(ApiError::internal)?;
+    }
     sqlx::query(
         "DELETE FROM links WHERE user_id = ? AND \
          ((from_kind = 'session' AND from_id = ?) OR (to_kind = 'session' AND to_id = ?))",
@@ -569,6 +602,9 @@ pub async fn discard(
         .await
         .map_err(ApiError::internal)?;
     tx.commit().await.map_err(ApiError::internal)?;
+    if let Some(broker) = broker {
+        state.paper().insert(&account_id, broker).await;
+    }
     Ok(Json(json!({
         "deleted": true,
         "trades": trade_ids.len(),

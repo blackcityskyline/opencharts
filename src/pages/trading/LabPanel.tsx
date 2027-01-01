@@ -122,6 +122,7 @@ export function LabPanel({
   const [newNote, setNewNote] = useState("");
   const [editingNote, setEditingNote] = useState<string | null>(null);
   const [editNoteBody, setEditNoteBody] = useState("");
+  const [actionError, setActionError] = useState<string | null>(null);
   const [tradeDetails, setTradeDetails] = useState<
     Record<string, { note: string; tags: JournalTrade["tags"] }>
   >({});
@@ -234,9 +235,9 @@ export function LabPanel({
     try {
       await labApi.setTags(detail.account.id, tags, baseUrl);
       updateDetailAccount({ tags });
-      setError(null);
+      setActionError(null);
     } catch (problem) {
-      setError(problem instanceof Error ? problem.message : "tags could not be saved");
+      setActionError(problem instanceof Error ? problem.message : "tags could not be saved");
     }
   };
 
@@ -260,9 +261,9 @@ export function LabPanel({
           : current,
       );
       setNewNote("");
-      setError(null);
+      setActionError(null);
     } catch (problem) {
-      setError(problem instanceof Error ? problem.message : "the note could not be saved");
+      setActionError(problem instanceof Error ? problem.message : "the note could not be saved");
     }
   };
 
@@ -287,9 +288,9 @@ export function LabPanel({
       );
       setEditingNote(null);
       setEditNoteBody("");
-      setError(null);
+      setActionError(null);
     } catch (problem) {
-      setError(problem instanceof Error ? problem.message : "the note could not be saved");
+      setActionError(problem instanceof Error ? problem.message : "the note could not be saved");
     }
   };
 
@@ -302,9 +303,9 @@ export function LabPanel({
           ? { ...current, notes: (current.notes ?? []).filter((one) => one.id !== note.id) }
           : current,
       );
-      setError(null);
+      setActionError(null);
     } catch (problem) {
-      setError(problem instanceof Error ? problem.message : "the note could not be deleted");
+      setActionError(problem instanceof Error ? problem.message : "the note could not be deleted");
     }
   };
 
@@ -352,6 +353,20 @@ export function LabPanel({
       window.removeEventListener(LAB_POSITION_REFRESH_EVENT, onPosition);
     };
   }, [selected, baseUrl, tick]);
+
+  const endSession = async (id: string) => {
+    setBusy(true);
+    try {
+      await replayApi.end(id, baseUrl);
+      setActionError(null);
+      setTick((value) => value + 1);
+      window.dispatchEvent(new Event("oc-replay-sessions-changed"));
+    } catch (problem) {
+      setActionError(problem instanceof Error ? problem.message : "the replay session could not be ended");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const discardSession = async (id: string) => {
     if (!window.confirm("Discard this replay session and remove its trades?")) return;
@@ -404,7 +419,7 @@ export function LabPanel({
     const stop = orderStop.trim() === "" ? undefined : Number(orderStop);
     const take = orderTake.trim() === "" ? undefined : Number(orderTake);
     if (!Number.isFinite(lots) || lots <= 0) {
-      setError("lots must be a positive number");
+      setActionError("lots must be a positive number");
       return;
     }
     setBusy(true);
@@ -435,10 +450,10 @@ export function LabPanel({
       if (!response.ok) {
         throw new Error(payload?.error?.message ?? `order failed (${response.status})`);
       }
-      setError(null);
+      setActionError(null);
       setTick((value) => value + 1);
     } catch (problem) {
-      setError(problem instanceof Error ? problem.message : "the order was refused");
+      setActionError(problem instanceof Error ? problem.message : "the order was refused");
     } finally {
       setBusy(false);
     }
@@ -785,6 +800,11 @@ export function LabPanel({
                 </button>
                 <span className="text-muted-foreground">{activeSymbol}</span>
               </div>
+              {actionError && (
+                <p role="alert" className="mt-1 text-[10px] text-red-500">
+                  {actionError}
+                </p>
+              )}
               {readOnly && (
                 <p className="mt-1 text-[10px] text-muted-foreground">
                   This lab account is finished and read-only.
@@ -813,11 +833,24 @@ export function LabPanel({
                       <span className="text-muted-foreground">
                         {replay.tradeCount} trade{replay.tradeCount === 1 ? "" : "s"}
                       </span>
+                      {replay.status === "active" && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void endSession(replay.id)}
+                          className="ml-auto rounded border border-border/60 px-1.5 py-0.5 hover:bg-accent/40"
+                        >
+                          End session
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={busy}
                         onClick={() => void discardSession(replay.id)}
-                        className="ml-auto rounded border border-border/60 px-1.5 py-0.5 text-red-500 hover:bg-destructive/10"
+                        className={cn(
+                          "rounded border border-border/60 px-1.5 py-0.5 text-red-500 hover:bg-destructive/10",
+                          replay.status !== "active" && "ml-auto",
+                        )}
                       >
                         Discard session
                       </button>

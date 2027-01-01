@@ -440,13 +440,14 @@ pub async fn sample_at(state: &AppState, now: i64) {
             return;
         }
     };
-    let replaying: HashSet<String> =
-        sqlx::query_scalar("SELECT DISTINCT account_id FROM replay_sessions WHERE status = 'active'")
-            .fetch_all(&state.pool)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
+    let replaying: HashSet<String> = sqlx::query_scalar(
+        "SELECT DISTINCT account_id FROM replay_sessions WHERE status = 'active'",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .collect();
     for id in ids {
         if replaying.contains(&id) {
             continue;
@@ -476,13 +477,14 @@ pub async fn tick(state: &AppState, symbol: &str, bid: f64, ask: f64, ts: i64) {
     let store = BrokerStore::new(state.pool.clone());
     // 78.2: an account inside a replay session is driven by its revealed bars,
     // not the live tick bus.
-    let replaying: HashSet<String> =
-        sqlx::query_scalar("SELECT DISTINCT account_id FROM replay_sessions WHERE status = 'active'")
-            .fetch_all(&state.pool)
-            .await
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
+    let replaying: HashSet<String> = sqlx::query_scalar(
+        "SELECT DISTINCT account_id FROM replay_sessions WHERE status = 'active'",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default()
+    .into_iter()
+    .collect();
     for (id, cell) in state.paper().all().await {
         if replaying.contains(&id) {
             continue;

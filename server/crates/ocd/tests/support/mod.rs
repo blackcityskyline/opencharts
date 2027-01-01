@@ -482,3 +482,18 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Logs {
         self.clone()
     }
 }
+
+/// A signed-in owner session for a test that does not need the cookie helper.
+pub async fn login_session(state: &AppState) -> String {
+    let response = login_response(state).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    session_cookie(&response)
+}
+
+/// Add the account header to one request.
+pub fn account_header(mut request: Request<Body>, account: &str) -> Request<Body> {
+    request
+        .headers_mut()
+        .insert("x-ocd-account", account.parse().expect("header"));
+    request
+}

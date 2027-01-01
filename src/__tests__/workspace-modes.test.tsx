@@ -66,7 +66,7 @@ vi.mock("@/hooks/useChartDrawings", () => ({
     redo: vi.fn(),
   }),
 }));
-vi.mock("@/ocd/alerts", () => ({ useAlertLog: () => [] }));
+vi.mock("@/ocd/alerts", () => ({ useAlertLog: () => [], ocdBaseUrl: () => "" }));
 vi.mock("@/ocd/UiBridge", () => ({ UiBridge: () => null }));
 vi.mock("@/components/trading/TradingOverlays", () => ({ TradingOverlays: () => null }));
 vi.mock("@/pages/trading/ChartPanel.tsx", () => ({ OPEN_CHART_SETTINGS: "oc:open-chart-settings" }));

@@ -641,10 +641,7 @@ struct ActiveReplay {
     last_price: Option<f64>,
 }
 
-async fn active_replay(
-    state: &AppState,
-    account: &str,
-) -> Result<Option<ActiveReplay>, ApiError> {
+async fn active_replay(state: &AppState, account: &str) -> Result<Option<ActiveReplay>, ApiError> {
     let row: Option<(Option<i64>, Option<f64>)> = sqlx::query_as(
         "SELECT cursor_ts, last_price FROM replay_sessions          WHERE account_id = ? AND status = 'active' ORDER BY created_at DESC, id DESC LIMIT 1",
     )
@@ -963,7 +960,10 @@ async fn submit_paper(
     };
     let (store, cell) = cell(state, account).await?;
     let replay = active_replay(state, account).await?;
-    if replay.as_ref().is_some_and(|session| session.last_price.is_none()) {
+    if replay
+        .as_ref()
+        .is_some_and(|session| session.last_price.is_none())
+    {
         return Err(bad("replay has not revealed a price yet"));
     }
     if !body.confirm_unknown {
@@ -1037,13 +1037,15 @@ async fn submit_paper(
         );
         // 70.16: the converter may not be in this book, so its live quote is
         // read from the tick bus before the fill and the mark.
-        crate::paper::feed_conversions(
-            state,
-            &mut broker,
-            account,
-            std::slice::from_ref(&symbol),
-            conversion_ttl,
-        );
+        if replay.is_none() {
+            crate::paper::feed_conversions(
+                state,
+                &mut broker,
+                account,
+                std::slice::from_ref(&symbol),
+                conversion_ttl,
+            );
+        }
         // 56.2: an account on a cost profile pays that profile's numbers for
         // this order. A profile that cannot be resolved refuses the order: a
         // silent fall back to a free default is a wrong number in a fill.
@@ -1332,13 +1334,15 @@ pub async fn modify(
                 },
             );
             broker.set_leverage(lab.leverage);
-            crate::paper::feed_conversions(
-                &state,
-                &mut broker,
-                &account,
-                std::slice::from_ref(symbol),
-                conversion_ttl,
-            );
+            if replay.is_none() {
+                crate::paper::feed_conversions(
+                    &state,
+                    &mut broker,
+                    &account,
+                    std::slice::from_ref(symbol),
+                    conversion_ttl,
+                );
+            }
         }
         // A modify can raise a working order past `maxLots`; the same check
         // that guards `place` runs on the patched size (52.1).
@@ -1378,6 +1382,22 @@ pub async fn modify(
         .await
         .map_err(ApiError::internal)?;
     paper::deliver(&state, &account, &snapshot, &events).await;
+    if let Some(position) = snapshot
+        .positions(&account)
+        .into_iter()
+        .find(|row| row.id == id)
+    {
+        let mut journal = crate::journal::JournalService::new(state.pool.clone());
+        if let Some(spec) = crate::paper::symbol_spec(&state, &position.symbol) {
+            journal.set_spec(&position.symbol, spec);
+            if let Err(error) = journal
+                .set_protection(&account, &position.id, position.stop, position.take)
+                .await
+            {
+                tracing::warn!(%account, %error, "trade modification could not reach the journal");
+            }
+        }
+    }
     log(
         &state,
         auth,
@@ -1530,13 +1550,15 @@ pub async fn close(
         if let Some(spec) = known {
             broker.set_symbol_spec(&position.symbol, spec);
         }
-        crate::paper::feed_conversions(
-            &state,
-            &mut broker,
-            &account,
-            std::slice::from_ref(&position.symbol),
-            conversion_ttl,
-        );
+        if replay.is_none() {
+            crate::paper::feed_conversions(
+                &state,
+                &mut broker,
+                &account,
+                std::slice::from_ref(&position.symbol),
+                conversion_ttl,
+            );
+        }
         let result = broker.close(
             &account,
             &PartClose {

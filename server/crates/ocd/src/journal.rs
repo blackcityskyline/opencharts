@@ -536,8 +536,7 @@ impl JournalService {
         let spec = self.spec(&trade.symbol)?;
         let ticks = |price: Option<f64>| price.map(|price| (price / spec.tick_size).round() as i64);
         sqlx::query(
-            "UPDATE trades SET initial_stop = COALESCE(initial_stop, ?), \
-             initial_take = COALESCE(initial_take, ?), updated_at = ? WHERE id = ?",
+            "UPDATE trades SET initial_stop = ?, initial_take = ?, updated_at = ? WHERE id = ?",
         )
         .bind(ticks(stop))
         .bind(ticks(take))

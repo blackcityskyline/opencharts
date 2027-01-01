@@ -15,6 +15,8 @@ export interface TradeRiskBarProps {
   symbolInfo?: Symbol;
   /** 78.4: when set, the magic entry trades this lab account, never a broker. */
   labAccountId?: string | null;
+  /** 78.4: in the Lab workspace there is never a broker fallback. */
+  labWorkspace?: boolean;
 }
 
 export function TradeRiskBar({
@@ -22,16 +24,23 @@ export function TradeRiskBar({
   lastPrice,
   symbolInfo,
   labAccountId,
+  labWorkspace = false,
 }: TradeRiskBarProps) {
   const [labRefresh, setLabRefresh] = useState(0);
+  const [labCurrency, setLabCurrency] = useState("USD");
+  const isLab = labWorkspace || labAccountId != null;
   useEffect(() => {
-    if (labAccountId) return;
+    if (isLab) return;
     void tradingStore.start();
     return () => tradingStore.stop();
-  }, [labAccountId]);
+  }, [isLab]);
 
   useEffect(() => {
-    if (!labAccountId) return;
+    if (!isLab) return;
+    if (!labAccountId) {
+      setLabTradeTarget(null);
+      return;
+    }
     let cancelled = false;
     const load = () => {
       void labApi
@@ -44,6 +53,7 @@ export function TradeRiskBar({
             balance: detail.balance,
             equity: detail.equity,
           });
+          setLabCurrency(detail.currency ?? "USD");
           setLabRefresh((value) => value + 1);
         })
         .catch(() => undefined);
@@ -59,7 +69,7 @@ export function TradeRiskBar({
       offTrade();
       setLabTradeTarget(null);
     };
-  }, [labAccountId]);
+  }, [isLab, labAccountId]);
 
   const spec = useMemo(
     () =>
@@ -77,14 +87,22 @@ export function TradeRiskBar({
     [symbolInfo],
   );
 
+  if (labWorkspace && !labAccountId) {
+    return (
+      <div className="absolute left-2 top-9 z-30 rounded border border-border bg-card/95 px-2 py-1 text-[11px] text-muted-foreground">
+        Select a lab account to use the risk bar
+      </div>
+    );
+  }
+
   return (
     <div className="absolute left-2 top-9 z-30" data-lab-risk-refresh={labRefresh}>
       <RiskBar
-        store={labAccountId ? labTradingStore : tradingStore}
+        store={isLab ? labTradingStore : tradingStore}
         symbol={symbol}
         lastPrice={lastPrice}
         spec={spec}
-        accountCurrency="USD"
+        accountCurrency={isLab ? labCurrency : "USD"}
       />
       <SendTradePrompt />
     </div>

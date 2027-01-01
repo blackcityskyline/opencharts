@@ -2,32 +2,15 @@
 //! journal API still exposes the same paper trades with their ledger levels.
 
 mod support;
-use support::{body, call, session_request};
+use support::{account_header, body, call, login_session, session_request};
 
-use axum::{
-    body::Body,
-    http::{Method, Request, StatusCode},
-};
-use ocd::AppState;
+use axum::http::{Method, StatusCode};
 use serde_json::json;
-
-async fn login(state: &AppState) -> String {
-    let response = support::login_response(state).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    support::session_cookie(&response)
-}
-
-fn with_account(mut request: Request<Body>, account: &str) -> Request<Body> {
-    request
-        .headers_mut()
-        .insert("x-ocd-account", account.parse().expect("header"));
-    request
-}
 
 #[tokio::test]
 async fn lab_notes_tags_and_paper_trade_levels_are_kept() {
     let state = support::trading_state(&["EURUSD"]).await;
-    let session = login(&state).await;
+    let session = login_session(&state).await;
     let lab = support::paper_account(&state, &session).await;
 
     // Tags can be edited after creation.
@@ -41,7 +24,12 @@ async fn lab_notes_tags_and_paper_trade_levels_are_kept() {
         ),
     )
     .await;
-    assert_eq!(patched.status(), StatusCode::OK, "{}", support::text(patched).await);
+    assert_eq!(
+        patched.status(),
+        StatusCode::OK,
+        "{}",
+        support::text(patched).await
+    );
     let detail = body(
         call(
             &state,
@@ -55,7 +43,11 @@ async fn lab_notes_tags_and_paper_trade_levels_are_kept() {
         .await,
     )
     .await;
-    assert_eq!(detail["account"]["tags"], json!(["swing", "fx"]), "{detail}");
+    assert_eq!(
+        detail["account"]["tags"],
+        json!(["swing", "fx"]),
+        "{detail}"
+    );
     assert_eq!(detail["notes"], json!([]), "{detail}");
 
     // Notes are dated rows per account and can be edited and deleted.
@@ -69,7 +61,12 @@ async fn lab_notes_tags_and_paper_trade_levels_are_kept() {
         ),
     )
     .await;
-    assert_eq!(added.status(), StatusCode::OK, "{}", support::text(added).await);
+    assert_eq!(
+        added.status(),
+        StatusCode::OK,
+        "{}",
+        support::text(added).await
+    );
     let added = body(added).await;
     let note_id = added["id"].as_str().expect("note id").to_owned();
     assert_eq!(added["body"], "first read of the range");
@@ -85,7 +82,12 @@ async fn lab_notes_tags_and_paper_trade_levels_are_kept() {
         ),
     )
     .await;
-    assert_eq!(edited.status(), StatusCode::OK, "{}", support::text(edited).await);
+    assert_eq!(
+        edited.status(),
+        StatusCode::OK,
+        "{}",
+        support::text(edited).await
+    );
     let detail = body(
         call(
             &state,
@@ -112,7 +114,12 @@ async fn lab_notes_tags_and_paper_trade_levels_are_kept() {
         ),
     )
     .await;
-    assert_eq!(deleted.status(), StatusCode::OK, "{}", support::text(deleted).await);
+    assert_eq!(
+        deleted.status(),
+        StatusCode::OK,
+        "{}",
+        support::text(deleted).await
+    );
     let detail = body(
         call(
             &state,
@@ -138,7 +145,7 @@ async fn lab_notes_tags_and_paper_trade_levels_are_kept() {
     });
     let placed = call(
         &state,
-        with_account(
+        account_header(
             session_request(
                 Method::POST,
                 "/api/trading/orders",
@@ -157,7 +164,12 @@ async fn lab_notes_tags_and_paper_trade_levels_are_kept() {
         ),
     )
     .await;
-    assert_eq!(placed.status(), StatusCode::OK, "{}", support::text(placed).await);
+    assert_eq!(
+        placed.status(),
+        StatusCode::OK,
+        "{}",
+        support::text(placed).await
+    );
     let paper = body(
         call(
             &state,
@@ -176,5 +188,10 @@ async fn lab_notes_tags_and_paper_trade_levels_are_kept() {
     assert_eq!(rows[0]["source"], "paper");
     assert_eq!(rows[0]["initialStop"], 1.0950);
     assert_eq!(rows[0]["initialTake"], 1.1050);
-    assert!(rows[0]["riskAmount"].as_f64().is_some_and(|risk| risk > 0.0), "{paper}");
+    assert!(
+        rows[0]["riskAmount"]
+            .as_f64()
+            .is_some_and(|risk| risk > 0.0),
+        "{paper}"
+    );
 }

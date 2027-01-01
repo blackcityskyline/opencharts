@@ -367,6 +367,8 @@ export interface ChartPanelProps {
   accountEquity?: number;
   /** 78.4: the selected lab account when this chart is in the Lab workspace. */
   labAccountId?: string | null;
+  /** 78.4: this chart is the Lab workspace chart (no broker surfaces). */
+  labWorkspace?: boolean;
   /** Active account — enables the challenge-aware level overlay. */
   accountId?: string | null;
   /** Context-menu quick order at the clicked price (opens the confirm dialog). */
@@ -1341,6 +1343,7 @@ export function ChartPanel({
   onTogglePlugin,
   accountEquity = 0,
   labAccountId,
+  labWorkspace = false,
   accountId,
   onQuickOrder,
   onClearDrawings,
@@ -2386,6 +2389,7 @@ export function ChartPanel({
       series: candleSeries,
       container: containerRef.current,
       symbol: selectedSymbol,
+      lab: labWorkspace,
     });
     tradeLayerRef.current = tradeLayer;
 
@@ -2475,6 +2479,7 @@ export function ChartPanel({
     chartPrefs.themeId,
     selectedSymbol,
     registerSnapshot,
+    labWorkspace,
   ]); // Re-create on theme / precision / symbol change — NOT timeframe (the
   // chart persists across TF switches so drawings never blink out; the
   // TF-change effect below updates the live state in place, TradingView-style).
@@ -2895,13 +2900,14 @@ export function ChartPanel({
         </label>
       )}
 
-      {chartPrefs.showRiskBar && !chromeHidden && (
+      {chartPrefs.showRiskBar && !chromeHidden && registerSnapshot && (
         <Suspense fallback={null}>
           <TradeRiskBar
             symbol={selectedSymbol}
             lastPrice={tick ? (tick.bid + tick.ask) / 2 : (candles.at(-1)?.close ?? null)}
             symbolInfo={symbolInfo}
             labAccountId={labAccountId}
+            labWorkspace={labWorkspace}
           />
         </Suspense>
       )}

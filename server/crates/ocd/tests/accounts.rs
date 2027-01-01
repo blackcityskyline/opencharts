@@ -672,6 +672,7 @@ async fn deleting_an_account_removes_every_row_keyed_by_it() {
         "lab_journal",
         "order_drafts",
         "reconciliations",
+        "replay_sessions",
         "trade_manager",
     ];
     // The journal's trades stay by design; the audit is append-only.

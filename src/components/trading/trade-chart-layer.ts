@@ -18,17 +18,21 @@ export function attachTradeLayer(options: {
   series: ISeriesApi<SeriesType>;
   container: HTMLElement;
   symbol: string;
+  /** 78.4: in the Lab the layer draws only the magic entry, never broker positions. */
+  lab?: boolean;
 }): TradeLayer {
   let symbol = options.symbol;
 
-  const positions = new PositionsOverlay({
-    chart: options.chart,
-    series: options.series,
-    container: options.container,
-    symbol,
-    modify: (account, id, patch) => modifyLeg(account, id, patch),
-    onError: (message) => toast.error("Trade", message),
-  });
+  const positions = options.lab
+    ? null
+    : new PositionsOverlay({
+        chart: options.chart,
+        series: options.series,
+        container: options.container,
+        symbol,
+        modify: (account, id, patch) => modifyLeg(account, id, patch),
+        onError: (message) => toast.error("Trade", message),
+      });
 
   const magic = new MagicEntryOverlay({
     chart: options.chart,
@@ -41,6 +45,7 @@ export function attachTradeLayer(options: {
   });
 
   const apply = () => {
+    if (!positions) return;
     const state = tradingStore.getState();
     const accounts = state.selected;
     positions.setLines(
@@ -48,18 +53,18 @@ export function attachTradeLayer(options: {
       accounts.flatMap((account) => state.orders[account] ?? []),
     );
   };
-  const unsubscribe = tradingStore.subscribe(apply);
+  const unsubscribe = positions ? tradingStore.subscribe(apply) : () => undefined;
   apply();
 
   return {
     setSymbol: (next) => {
       symbol = next;
-      positions.setSymbol(next);
+      positions?.setSymbol(next);
     },
     destroy: () => {
       unsubscribe();
       magic.destroy();
-      positions.destroy();
+      positions?.destroy();
     },
   };
 }

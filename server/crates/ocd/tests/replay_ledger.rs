@@ -3,38 +3,17 @@
 //! end of the session and disappear with a discarded session.
 
 mod support;
-use support::{body, call, session_request};
+use support::{account_header, body, call, login_session, session_request};
 
-use axum::{
-    body::Body,
-    http::{Method, Request, StatusCode},
-};
+use axum::http::{Method, StatusCode};
 use ocd::{paper, AppState};
 use serde_json::{json, Value};
-
-async fn login(state: &AppState) -> String {
-    let response = support::login_response(state).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    support::session_cookie(&response)
-}
-
-fn with_account(mut request: Request<Body>, account: &str) -> Request<Body> {
-    request
-        .headers_mut()
-        .insert("x-ocd-account", account.parse().expect("header"));
-    request
-}
 
 fn bar(t: i64, o: f64, h: f64, l: f64, c: f64) -> Value {
     json!({ "t": t, "o": o, "h": h, "l": l, "c": c })
 }
 
-async fn start_replay(
-    state: &AppState,
-    session: &str,
-    account: &str,
-    date: &str,
-) -> String {
+async fn start_replay(state: &AppState, session: &str, account: &str, date: &str) -> String {
     let created = call(
         state,
         session_request(
@@ -49,7 +28,12 @@ async fn start_replay(
         ),
     )
     .await;
-    assert_eq!(created.status(), StatusCode::OK, "{}", support::text(created).await);
+    assert_eq!(
+        created.status(),
+        StatusCode::OK,
+        "{}",
+        support::text(created).await
+    );
     let created = body(created).await;
     created["id"].as_str().expect("session id").to_owned()
 }
@@ -65,7 +49,12 @@ async fn advance(state: &AppState, session: &str, id: &str, bars: Vec<Value>) ->
         ),
     )
     .await;
-    assert_eq!(response.status(), StatusCode::OK, "{}", support::text(response).await);
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "{}",
+        support::text(response).await
+    );
     body(response).await
 }
 
@@ -79,7 +68,7 @@ async fn place_replay_order(
 ) -> (StatusCode, Value) {
     let response = call(
         state,
-        with_account(
+        account_header(
             session_request(
                 Method::POST,
                 "/api/trading/orders",
@@ -124,7 +113,7 @@ async fn trades_for(state: &AppState, session: &str, account: &str) -> Vec<Value
 #[tokio::test]
 async fn replay_orders_use_replay_time_and_sl_tp_follow_the_revealed_bars() {
     let state = support::trading_state(&["EURUSD"]).await;
-    let session = login(&state).await;
+    let session = login_session(&state).await;
     let lab = support::paper_account(&state, &session).await;
     let replay = start_replay(&state, &session, &lab, "2023-11-14").await;
 
@@ -143,9 +132,15 @@ async fn replay_orders_use_replay_time_and_sl_tp_follow_the_revealed_bars() {
         "{view}"
     );
 
-    let (status, placed) =
-        place_replay_order(&state, &session, &lab, "replay-order-1", Some(1.0950), Some(1.1050))
-            .await;
+    let (status, placed) = place_replay_order(
+        &state,
+        &session,
+        &lab,
+        "replay-order-1",
+        Some(1.0950),
+        Some(1.1050),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{placed}");
 
     let trades = trades_for(&state, &session, &lab).await;
@@ -171,12 +166,14 @@ async fn replay_orders_use_replay_time_and_sl_tp_follow_the_revealed_bars() {
     assert_eq!(links.status(), StatusCode::OK);
     let links = body(links).await;
     assert!(
-        links["links"].as_array().is_some_and(|rows| rows.iter().any(|row| {
-            row["fromKind"] == "session"
-                && row["fromId"] == replay
-                && row["toKind"] == "trade"
-                && row["toId"] == trades[0]["id"]
-        })),
+        links["links"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|row| {
+                row["fromKind"] == "session"
+                    && row["fromId"] == replay
+                    && row["toKind"] == "trade"
+                    && row["toId"] == trades[0]["id"]
+            })),
         "{links}"
     );
 
@@ -209,12 +206,21 @@ async fn replay_orders_use_replay_time_and_sl_tp_follow_the_revealed_bars() {
     let stopped = trades_for(&state, &session, &lab).await;
     assert_eq!(stopped[0]["status"], "closed", "{stopped:?}");
     assert_eq!(stopped[0]["closedAt"], second_ts);
-    assert!(stopped[0]["net"].as_f64().is_some_and(|net| net < 0.0), "{stopped:?}");
+    assert!(
+        stopped[0]["net"].as_f64().is_some_and(|net| net < 0.0),
+        "{stopped:?}"
+    );
 
     // A second trade takes profit when its bar reveals the high.
-    let (status, placed) =
-        place_replay_order(&state, &session, &lab, "replay-order-2", Some(1.0900), Some(1.1050))
-            .await;
+    let (status, placed) = place_replay_order(
+        &state,
+        &session,
+        &lab,
+        "replay-order-2",
+        Some(1.0900),
+        Some(1.1050),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK, "{placed}");
     let third_ts = first_ts + 120;
     advance(
@@ -230,7 +236,10 @@ async fn replay_orders_use_replay_time_and_sl_tp_follow_the_revealed_bars() {
         .find(|trade| trade["closedAt"] == third_ts)
         .expect("take-profit trade closed on the revealed bar");
     assert_eq!(took["status"], "closed");
-    assert!(took["net"].as_f64().is_some_and(|net| net > 0.0), "{took:?}");
+    assert!(
+        took["net"].as_f64().is_some_and(|net| net > 0.0),
+        "{took:?}"
+    );
 
     // Ending the session keeps the trades.
     let ended = call(
@@ -254,7 +263,13 @@ async fn replay_orders_use_replay_time_and_sl_tp_follow_the_revealed_bars() {
         &state,
         &session,
         &second,
-        vec![bar((third_ts + 3600) * 1000, 1.1000, 1.1005, 1.0995, 1.1000)],
+        vec![bar(
+            (third_ts + 3600) * 1000,
+            1.1000,
+            1.1005,
+            1.0995,
+            1.1000,
+        )],
     )
     .await;
     let (status, placed) =
@@ -275,7 +290,11 @@ async fn replay_orders_use_replay_time_and_sl_tp_follow_the_revealed_bars() {
         .await,
     )
     .await;
-    assert_eq!(detail["positions"].as_array().map(Vec::len), Some(1), "{detail}");
+    assert_eq!(
+        detail["positions"].as_array().map(Vec::len),
+        Some(1),
+        "{detail}"
+    );
 
     let discarded = call(
         &state,
@@ -287,10 +306,18 @@ async fn replay_orders_use_replay_time_and_sl_tp_follow_the_revealed_bars() {
         ),
     )
     .await;
-    assert_eq!(discarded.status(), StatusCode::OK, "{}", support::text(discarded).await);
+    assert_eq!(
+        discarded.status(),
+        StatusCode::OK,
+        "{}",
+        support::text(discarded).await
+    );
     let after = trades_for(&state, &session, &lab).await;
     assert_eq!(after.len(), 2, "{after:?}");
-    assert!(after.iter().all(|trade| trade["sessionId"] != second), "{after:?}");
+    assert!(
+        after.iter().all(|trade| trade["sessionId"] != second),
+        "{after:?}"
+    );
     let detail = body(
         call(
             &state,

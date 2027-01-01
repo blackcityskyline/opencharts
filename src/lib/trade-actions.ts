@@ -14,6 +14,7 @@ import { useReplayPaperStore } from "../pages/trading/replay-paper.ts";
 import { closePosition, setProtection, type FetchLike } from "./position-actions.ts";
 import { tradingStore } from "./trading-store.ts";
 import { getLabTradeTarget } from "./lab-trading-store.ts";
+import { ocdBaseUrl } from "../ocd/alerts.ts";
 import { getTradeConfig, getTradeState } from "./trade-session.ts";
 import {
   sendLegs,
@@ -224,17 +225,28 @@ export async function confirmSend(): Promise<void> {
   if (!send) return;
   const lab = getLabTradeTarget();
   if (lab) {
+    const legs = send.legs.filter((leg) => leg.account === lab.id);
+    if (legs.length === 0) {
+      toast.error("Order Failed", "This preview belongs to another workspace");
+      return;
+    }
     const results = await sendLegs(
-      "",
+      ocdBaseUrl(),
       clientId(),
       send.symbol,
       send.intent,
-      send.legs,
+      legs,
       fetch,
       send.plan,
       send.sendId,
     );
     report(results, send.symbol, send.intent);
+    return;
+  }
+  const brokerSelected = new Set(tradingStore.getState().selected);
+  const allowed = send.legs.filter((leg) => brokerSelected.has(leg.account));
+  if (allowed.length === 0) {
+    toast.error("Order Failed", "This preview belongs to another workspace");
     return;
   }
   if (useTradingStore.getState().isReplaying) {
@@ -272,11 +284,11 @@ export async function confirmSend(): Promise<void> {
     return;
   }
   const results = await sendLegs(
-    "",
+    ocdBaseUrl(),
     clientId(),
     send.symbol,
     send.intent,
-    send.legs,
+    allowed,
     fetch,
     send.plan,
     send.sendId,

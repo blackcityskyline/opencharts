@@ -8,6 +8,7 @@
  */
 
 import type { DrawingLine } from "./constants.ts";
+import { TOKENS } from "../../styles/tokens.ts";
 
 export const LAB_TRADE_EVENT = "oc-lab-trade";
 
@@ -37,7 +38,7 @@ export function labTradeDrawing(trade: LabTradeFocus): DrawingLine {
     id: `lab-trade-${trade.id}`,
     type: "position",
     side: trade.side,
-    color: trade.side === "long" ? "#089981" : "#f23645",
+    color: trade.side === "long" ? TOKENS.journalUp : TOKENS.journalDown,
     price: trade.entry,
     time: start,
     time2: end,

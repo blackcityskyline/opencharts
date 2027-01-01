@@ -445,10 +445,38 @@ function CoordinateInputs({
         />
       )}
       {isPos && (
+        <SettingsRow label="Risk">
+          <select
+            aria-label="Risk kind"
+            value={drawing.riskKind ?? "percent"}
+            onChange={(event) =>
+              patch({
+                riskKind: event.target.value as "percent" | "amount",
+                riskValue:
+                  event.target.value === "amount"
+                    ? (drawing.riskValue ?? 100)
+                    : (drawing.riskValue ?? drawing.riskPct ?? 1),
+              })
+            }
+            className="bg-secondary text-xs rounded px-1.5 py-1 border border-border"
+          >
+            <option value="percent">%</option>
+            <option value="amount">$</option>
+          </select>
+        </SettingsRow>
+      )}
+      {isPos && (
         <NumRow
-          label="Risk %"
-          value={drawing.riskPct ?? 1}
-          onChange={(riskPct) => patch({ riskPct })}
+          label={drawing.riskKind === "amount" ? "Risk $" : "Risk %"}
+          value={
+            drawing.riskValue ?? (drawing.riskKind === "amount" ? 100 : (drawing.riskPct ?? 1))
+          }
+          onChange={(value) =>
+            patch({
+              riskValue: value,
+              ...(drawing.riskKind === "amount" ? {} : { riskPct: value }),
+            })
+          }
         />
       )}
     </>
