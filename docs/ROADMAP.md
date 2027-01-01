@@ -4013,3 +4013,36 @@ and does only what is missing. Reviewer (read-only, not the author) required on 
   Hotkeys that place orders work in the Terminal against the broker account and in the Lab against the lab account,
   never across. Tests (red first): hotkey routing per mode; the mode URL hash restores the workspace with its drawings
   and account. — `feat(ui): lab is its own workspace`
+
+## 78. Manual backtest: rewind anywhere, trade on paper, keep the trades (owner's request, 2027-01-01)
+
+The owner's baseline: rewind the chart to **any place in history** and open paper trades by hand, and those trades are
+**recorded**. History may come from the providers already connected (OANDA, cTrader/Pepperstone); Dukascopy (65.4) is not
+needed for this. Today replay exists (56.4, 61.14), but its paper sandbox is in memory and "everything vanishes when the
+session ends" (`replay-paper.ts`), and how far back the chart can go is limited by what the provider returns per
+request. Each step greps current `main` first and does only what is missing. Lab-only: nothing here touches broker
+accounts (section 77). Reviewer (read-only, not the author) on 78.2. e2e scenario per step.
+
+- [ ] **78.1** Deep history from the connected providers. The chart and replay can start at any past date the provider
+  has: paged backward requests for OANDA and cTrader (the pagination each API allows, rate limits respected, no
+  hammering), stored in the history store (65.2) as `backtest_only` or `live_extendable` per 65.7a, so the second visit
+  is instant and offline. The jump control takes a date and time and shows what the provider can serve ("from
+  2019-03-04 for EURUSD M1") before the request; a gap or a closed market at that moment is said in words. Tests (red
+  first, fake provider): a jump to a date 3 years back pages until the window is full; a provider without that depth
+  says so; the second jump is served from the store with no provider call; gaps are named. —
+  `feat(ui): jump the chart to any date the provider has`
+- [ ] **78.2** Replay paper trades are recorded. A replay session belongs to a **lab account** (choose or create one in
+  the Lab, section 52); market and pending orders placed during replay fill at the cursor price plus the cost model
+  (56.6) and are written to that account's ledger with the **replay time** (not the wall clock), the symbol, side,
+  size, SL, TP, and a link to the session (`session_id`, the links spine 73.15). Closing, SL/TP hits while the cursor
+  moves, partial close and modify work as on a live lab account. Ending the session keeps the trades; a "Discard
+  session" action removes them after a confirmation. Nothing in the in-memory `replay-paper` store is the source of
+  truth any more (delete what becomes unused). Tests (red first): an order placed at a replay cursor appears in the lab
+  ledger with replay time; SL and TP trigger as bars reveal; the trades survive a reload and the end of the session;
+  discard removes them; the Terminal history does not show them (77). — `feat(ui): replay paper trades are recorded
+  in a lab account`
+- [ ] **78.3** A lab account's history screen. In the Lab: the account's trades with entry/exit time (replay time),
+  price, result in R and money, the session they came from, a note field and tags per trade, a chart jump to the trade's
+  moment, and a simple equity line. No heavy statistics (owner: later). The same trades are readable through the
+  journal API with the `paper` source. Tests (red first): list, note and tag persist, "open on chart" jumps the replay
+  to the trade's time, equity matches the ledger. — `feat(ui): lab account trade history`
