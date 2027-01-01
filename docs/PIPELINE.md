@@ -97,6 +97,16 @@ static site; the server image is only rebuilt when `server/**` changes.
   per-run password from the test environment only. Every report carries the line
   `e2e: N сценариев passed`. A flaky e2e is a finding with a red test, never rerun.
 - Behaviour is stated as observable outcomes, not implementation wishes.
+- **UI space rule (section 80, mandatory for every UI step).** Save space first.
+  Icon buttons with a tooltip and an `aria-label` by default; visible text only for
+  the symbol, the timeframe, the mode name and a few primary actions, at most 12
+  characters; no row of text buttons; groups live in dropdowns that show the hotkey
+  beside every item. A UI step's e2e opens the page at **1360×760** and at
+  **1920×1080** and asserts numbers: the number of top-bar rows, the height of each,
+  no horizontal overflow, no visible button label longer than 12 characters, and
+  takes a screenshot named in the report. Reference screenshots from other products
+  show the kind of design wanted; they are not copied: no same layout, icons, wording
+  or branding, and nothing from them enters the repository.
 - Sized for a flash model: one concern, few files, the test named. When in
   doubt, split before the agent sees it, not after it fails.
 - Fixtures for an external API are captured from the real API, never written by hand
