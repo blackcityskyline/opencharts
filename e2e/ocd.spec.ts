@@ -179,13 +179,13 @@ test("adds a source and never shows its secret again", async ({ page }) => {
 
 test("adds an indicator and keeps it across a reload", async ({ page }) => {
   await login(page);
-  const badge = page.locator('button[aria-label="Indicators"]').first();
+  const group = page.getByRole("button", { name: "Indicators and templates" });
   const count = async (): Promise<number> =>
-    Number(((await badge.textContent()) ?? "").trim() || "0");
+    Number((await group.getAttribute("data-indicator-count")) ?? "0");
   const before = await count();
 
-  await badge.click();
-  await page.getByRole("button", { name: "Exponential Moving Average" }).click();
+  await group.click();
+  await page.getByRole("menuitem", { name: "Exponential Moving Average" }).click();
   await expect.poll(count).toBe(before + 1);
 
   await page.reload();
@@ -528,6 +528,36 @@ test("a wrong PIN stays on the chart and the right PIN unlocks trading", async (
   await dialog.getByLabel("PIN").fill("123456");
   await dialog.getByRole("button", { name: "Unlock" }).click();
   await expect(orderForm.getByRole("button", { name: "Trading unlocked" })).toBeVisible();
+});
+
+test("the top bar groups its actions into dropdowns", async ({ page }) => {
+  await login(page);
+  const drawing = page.getByRole("button", { name: "Drawing and layers" });
+  await drawing.click();
+  const drawingMenu = page.getByRole("menu", { name: "Drawing" });
+  await expect(drawingMenu).toBeVisible();
+  await expect(drawingMenu.getByRole("menuitem", { name: /Horizontal Line/ })).toContainText(
+    "Alt+H",
+  );
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Escape");
+  await expect(drawingMenu).toHaveCount(0);
+  await expect(drawing).toBeFocused();
+
+  const view = page.getByRole("button", { name: "View", exact: true });
+  await view.click();
+  const viewMenu = page.getByRole("menu", { name: "View" });
+  await expect(viewMenu.getByText("Zen")).toBeVisible();
+  await expect(viewMenu.getByText("Fullscreen")).toBeVisible();
+  await expect(viewMenu.getByText("Theme")).toBeVisible();
+  await page.mouse.click(20, 300);
+  await expect(viewMenu).toHaveCount(0);
+
+  await page.setViewportSize({ width: 900, height: 900 });
+  await expect(page.getByRole("button", { name: "More actions" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "View", exact: true })).toHaveCount(0);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(page.getByRole("button", { name: "View", exact: true })).toBeVisible();
 });
 
 test("the kill switch shows a red glyph in the top bar", async ({ page }) => {
