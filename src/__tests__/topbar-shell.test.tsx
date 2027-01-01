@@ -166,15 +166,14 @@ describe("account menu (80.1)", () => {
         await user.click(screen.getByRole("button", { name: "Account menu" }));
       }
     }
-    const reopened = screen.queryByRole("menu", { name: "Account" });
-    if (reopened) {
-      expect(within(reopened).queryByText(/Release notes/i)).toBeNull();
-      expect(within(reopened).queryByText(/Billing|referral|marketplace/i)).toBeNull();
-    }
+    await user.click(screen.getByRole("button", { name: "Account menu" }));
+    const reopened = screen.getByRole("menu", { name: "Account" });
+    expect(within(reopened).queryByText(/Release notes/i)).toBeNull();
+    expect(within(reopened).queryByText(/Billing|referral|marketplace/i)).toBeNull();
 
-    const mode = within(menu).getByLabelText("Mode") as HTMLSelectElement;
+    const mode = within(reopened).getByLabelText("Mode") as HTMLSelectElement;
     expect([...mode.options].map((option) => option.value)).toEqual(["dark", "light", "system"]);
-    const theme = within(menu).getByLabelText("Color theme") as HTMLSelectElement;
+    const theme = within(reopened).getByLabelText("Color theme") as HTMLSelectElement;
     expect(theme.options.length).toBeGreaterThanOrEqual(4);
   });
 
@@ -272,7 +271,6 @@ describe("chart toolbar row 2 (80.1)", () => {
     }
     const alerts = within(sidebar).getByRole("menuitem", { name: /Alerts/ });
     expect(alerts).toBeTruthy();
-    expect(within(sidebar).getByRole("menuitem", { name: /Watchlist/ })).toBeTruthy();
     expect(within(sidebar).getByRole("menuitem", { name: /Orders panel/ })).toBeTruthy();
     expect(within(sidebar).getByRole("menuitem", { name: /Positions/ })).toBeTruthy();
     expect(within(sidebar).getByRole("menuitem", { name: /Accounts/ })).toBeTruthy();
@@ -280,6 +278,13 @@ describe("chart toolbar row 2 (80.1)", () => {
 
     await user.click(alerts);
     expect(onRightPanel).toHaveBeenCalledWith("alerts");
+    await user.click(screen.getByRole("button", { name: "Sidebar" }));
+    await user.click(
+      within(screen.getByRole("menu", { name: "Sidebar" })).getByRole("menuitem", {
+        name: /Watchlist/,
+      }),
+    );
+    expect(onRightPanel).toHaveBeenCalledWith("watchlist");
   });
 
   it("shows a pin on each sidebar panel and reports pin toggles", async () => {

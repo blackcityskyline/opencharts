@@ -6,7 +6,7 @@ import { readTraderPrefs, writeTraderPrefs } from "./useTraderPreferences.ts";
 export type AppMode = "dark" | "light" | "system";
 
 const APP_MODE_PREF = "app_mode";
-const APP_MODE_EVENT = "oc-app-mode-changed";
+export const APP_MODE_EVENT = "oc-app-mode-changed";
 
 export function appModeFromStorage(): AppMode {
   const userId = useAuthStore.getState().user?.id;
@@ -47,6 +47,7 @@ export function useAppAppearance(): void {
   const userId = useAuthStore((s) => s.user?.id);
   useEffect(() => {
     applyAppMode();
+    window.dispatchEvent(new Event(APP_MODE_EVENT));
     const onChange = () => applyAppMode();
     window.addEventListener(APP_MODE_EVENT, onChange);
     const media = window.matchMedia?.("(prefers-color-scheme: light)");

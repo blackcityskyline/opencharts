@@ -63,6 +63,7 @@ import type { Order, PlaceOrderInput, Position, Symbol } from "../services/schem
 import { getAdapter, hasAdapter } from "../adapter/registry.ts";
 import { isIntervalChartable } from "../pages/trading/interval-resample.ts";
 import { useTradingStore } from "../services/store.tsx";
+import { APP_MODE_EVENT } from "../hooks/useAppearance.ts";
 import { toast } from "../services/toast.ts";
 import { tradingStore } from "../lib/trading-store.ts";
 import {
@@ -164,6 +165,15 @@ function replayTimeMs(): number {
 
 export function TerminalProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
+  // 80.1: the chart and panels follow the account menu's Mode immediately.
+  const [appLight, setAppLight] = useState(
+    () => typeof document !== "undefined" && document.documentElement.classList.contains("light"),
+  );
+  useEffect(() => {
+    const sync = () => setAppLight(document.documentElement.classList.contains("light"));
+    window.addEventListener(APP_MODE_EVENT, sync);
+    return () => window.removeEventListener(APP_MODE_EVENT, sync);
+  }, []);
   const isOcd = import.meta.env.VITE_OCD === "1";
   const broker = useSyncExternalStore(
     tradingStore.subscribe,
@@ -1021,10 +1031,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
     () => getPipDigits(symbolInfo, selectedSymbol),
     [symbolInfo, selectedSymbol],
   );
-  const isDark =
-    typeof document === "undefined"
-      ? true
-      : !document.documentElement.classList.contains("light");
+  const isDark = !appLight;
 
   const value: TerminalContextValue = {
     selectedSymbol,

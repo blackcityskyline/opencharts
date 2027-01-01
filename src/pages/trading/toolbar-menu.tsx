@@ -129,6 +129,8 @@ export function ToolbarDropdown({
           role="menu"
           aria-label={menuLabel ?? label.split(" and ")[0]}
           onKeyDown={(event) => {
+            const target = event.target as HTMLElement | null;
+            if (target && ["SELECT", "INPUT", "TEXTAREA"].includes(target.tagName)) return;
             if (event.key === "ArrowDown") move(event, 1);
             else if (event.key === "ArrowUp") move(event, -1);
             else if (event.key === "Home") move(event, "first");

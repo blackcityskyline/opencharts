@@ -83,9 +83,6 @@ const ChartTemplatesMenu = lazy(() =>
 const ChartSnapshotMenu = lazy(() =>
   import("./ChartSnapshotMenu.tsx").then((module) => ({ default: module.ChartSnapshotMenu })),
 );
-const SymbolSearchDialog = lazy(() =>
-  import("./SymbolSearchDialog.tsx").then((module) => ({ default: module.SymbolSearchDialog })),
-);
 const IndicatorMenu = lazy(() =>
   import("./IndicatorMenu.tsx").then((module) => ({ default: module.IndicatorMenu })),
 );
@@ -227,8 +224,6 @@ function runCommand(id: string): void {
 
 export function ChartToolbar({
   selectedSymbol,
-  symbols,
-  onSymbolChange,
   timeframe,
   onTimeframeChange,
   tick,
@@ -264,7 +259,6 @@ export function ChartToolbar({
   onToggleZen,
   onOpenSearch,
 }: ChartToolbarProps) {
-  const [showSymbolSearch, setShowSymbolSearch] = useState(false);
   const [favorites, setFavorites] = useState<Timeframe[]>(loadFavorites);
   const [recent, setRecent] = useState<Timeframe[]>(loadRecentTimeframes);
   const [fullscreen, setFullscreen] = useState(
@@ -272,11 +266,6 @@ export function ChartToolbar({
   );
   const { showBidAsk, themeId, chartType } = useChartPreferences();
   const narrow = useNarrowToolbar();
-  useEffect(() => {
-    const open = () => setShowSymbolSearch(true);
-    window.addEventListener("oc:open-search", open);
-    return () => window.removeEventListener("oc:open-search", open);
-  }, []);
   useEffect(
     () =>
       onKvChange((key) => {
@@ -302,7 +291,6 @@ export function ChartToolbar({
     : "--";
   const pickPanel = (panel: ToolbarPanel) => {
     onRightPanel(panel);
-    if (!showRightPanel) onToggleRightPanel();
   };
   const toggleFullscreen = () => {
     if (typeof document === "undefined") return;
@@ -709,7 +697,7 @@ export function ChartToolbar({
           type="button"
           onClick={() => {
             if (onOpenSearch) onOpenSearch();
-            else setShowSymbolSearch(true);
+            else window.dispatchEvent(new Event("oc:open-search"));
           }}
           className="flex items-center gap-1.5 rounded-md px-2 py-1 text-sm font-bold tracking-tight hover:bg-secondary"
           title="Symbol"
@@ -717,17 +705,6 @@ export function ChartToolbar({
           {selectedSymbol}
           <span aria-hidden="true" className="text-[10px] opacity-60">▾</span>
         </button>
-        {!onOpenSearch && (
-          <Suspense fallback={null}>
-            <SymbolSearchDialog
-              open={showSymbolSearch}
-              symbols={symbols}
-              selectedSymbol={selectedSymbol}
-              onSelect={onSymbolChange}
-              onClose={() => setShowSymbolSearch(false)}
-            />
-          </Suspense>
-        )}
       </div>
       {tick && showBidAsk && (
         <div className="flex shrink-0 items-center gap-1 border-l border-r border-border px-1.5 md:gap-1.5 md:px-2">

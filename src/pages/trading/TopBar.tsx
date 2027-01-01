@@ -162,6 +162,8 @@ function DropdownShell({
           role="menu"
           aria-label={menuLabel}
           onKeyDown={(event) => {
+            const target = event.target as HTMLElement | null;
+            if (target && ["SELECT", "INPUT", "TEXTAREA"].includes(target.tagName)) return;
             if (event.key === "ArrowDown") move(event, 1);
             else if (event.key === "ArrowUp") move(event, -1);
             else if (event.key === "Home") move(event, "first");
@@ -415,7 +417,7 @@ export function TopBar({
         <WorkspaceMenu onNewLayout={onNewLayout} onOpenLayout={onOpenLayout} />
         <div
           data-testid="workspace-tabs"
-          className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden"
+          className="flex min-w-0 shrink items-center gap-1 overflow-hidden"
         >
           {tabs}
         </div>
