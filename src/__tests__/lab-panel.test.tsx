@@ -108,7 +108,15 @@ interface Recorded {
 
 const ORDERS: Array<{ id: string; symbol: string; side: string; kind: string; lots: number; price: number | null; stop: number | null; take: number | null; status: string }> = [];
 
-function install(current: { rows: Row[] }, detailGate?: Promise<void>): Recorded[] {
+function install(
+  current: {
+    rows: Row[];
+    sessions?: unknown[];
+    trades?: unknown[];
+    confirm?: boolean;
+  },
+  detailGate?: Promise<void>,
+): Recorded[] {
   const calls: Recorded[] = [];
   vi.stubGlobal(
     "fetch",
@@ -125,6 +133,23 @@ function install(current: { rows: Row[] }, detailGate?: Promise<void>): Recorded
           status,
           headers: { "Content-Type": "application/json" },
         });
+      if (url.pathname === "/api/replay/sessions") {
+        if ((init?.method ?? "GET") === "DELETE") {
+          const id = url.pathname.split("/").pop() ?? "";
+          current.sessions = (current.sessions ?? []).filter(
+            (row) => (row as { id?: string }).id !== id,
+          );
+          return json({ deleted: true, trades: 1 });
+        }
+        return json(current.sessions ?? []);
+      }
+      if (url.pathname.startsWith("/api/replay/sessions/") && init?.method === "DELETE") {
+        const id = url.pathname.split("/").pop() ?? "";
+        current.sessions = (current.sessions ?? []).filter(
+          (row) => (row as { id?: string }).id !== id,
+        );
+        return json({ deleted: true, trades: 1 });
+      }
       if (url.pathname.endsWith("/clone")) {
         const source = current.rows.find((one) => url.pathname.includes(one.account?.id ?? "?"))
           ?.account;
@@ -190,7 +215,8 @@ function install(current: { rows: Row[] }, detailGate?: Promise<void>): Recorded
         return json({ stats: STATS });
       }
       if (url.pathname === "/api/journal/trades") {
-        return json({ trades: [TRADE], total: 1, limit: 20, offset: 0 });
+        const list = current.trades ?? [TRADE];
+        return json({ trades: list, total: list.length, limit: 20, offset: 0 });
       }
       return json({}, 404);
     }),
@@ -458,4 +484,68 @@ it("shows a finished lab account read-only", async () => {
   const ticket = await screen.findByRole("form", { name: "Lab order ticket" });
   expect(within(ticket).getByRole("button", { name: "Place lab order" })).toBeDisabled();
   expect(screen.getByText(/read-only/i)).toBeInTheDocument();
+});
+
+
+it("lists replay sessions and discards one after confirmation", async () => {
+  cleanup();
+  localStorage.clear();
+  const current = {
+    rows: [{ account: account("a1", "First") }],
+    sessions: [
+      {
+        id: "s1",
+        accountId: "a1",
+        symbol: "EURUSD",
+        sessionDate: "2023-11-14",
+        cursorTimestamp: 1_700_000_000_000,
+        status: "ended",
+        createdAt: 1_700_000_000,
+        tradeCount: 2,
+      },
+    ],
+  };
+  const calls = install(current);
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  render(<LabPanel baseUrl="http://ocd.test" symbol="EURUSD" />);
+
+  const section = await screen.findByRole("region", { name: "Replay sessions" });
+  expect(within(section).getByText("2023-11-14")).toBeInTheDocument();
+  expect(within(section).getByText(/2 trades/)).toBeInTheDocument();
+  await userEvent.click(within(section).getByRole("button", { name: "Discard session" }));
+
+  await waitFor(() => {
+    expect(
+      calls.some(
+        (call) => call.method === "DELETE" && call.path === "/api/replay/sessions/s1",
+      ),
+    ).toBe(true);
+  });
+  expect(confirm).toHaveBeenCalled();
+  confirm.mockRestore();
+});
+
+it("shows the replay time and session on a lab trade", async () => {
+  cleanup();
+  localStorage.clear();
+  install({
+    rows: [{ account: account("a1", "First") }],
+    trades: [
+      {
+        ...TRADE,
+        id: "t-replay",
+        openedAt: 1_700_000_000,
+        closedAt: 1_700_000_060,
+        status: "closed",
+        exitAvg: 1.102,
+        rMultiple: 1.5,
+        net: 20,
+        sessionId: "session-abc",
+      },
+    ],
+  });
+  render(<LabPanel baseUrl="http://ocd.test" symbol="EURUSD" />);
+  const history = await screen.findByRole("table", { name: "Lab history" });
+  expect(within(history).getByText(/session-abc/)).toBeInTheDocument();
+  expect(within(history).getByText(/2023-11-14/)).toBeInTheDocument();
 });
