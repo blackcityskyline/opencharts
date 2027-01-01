@@ -144,7 +144,7 @@ test("manual password login and autofill both sign in", async ({ page }) => {
 
 test("top-bar settings and chart right-click open the same window", async ({ page }) => {
   await login(page);
-  await page.getByRole("button", { name: "Trading settings" }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Settings" });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("heading", { name: "Trading accounts" })).toBeVisible();

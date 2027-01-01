@@ -308,20 +308,7 @@ function Guard({
             <OctagonX className="h-4 w-4" />
           </button>
         )}
-        {settingsButton}
         {menuOpen && menu}
-        {hub && (
-          <SettingsHub
-            open
-            initialSection={hub}
-            onClose={() => setHub(null)}
-            baseUrl={baseUrl}
-            selectedSymbol={selectedSymbol}
-            timeframe={timeframe}
-            onTradingChanged={refresh}
-            onSignOut={signOut}
-          />
-        )}
       </div>
     );
   }

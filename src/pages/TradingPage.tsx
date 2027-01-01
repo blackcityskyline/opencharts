@@ -1,7 +1,7 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { safeStorage } from "../lib/safe-storage.ts";
 import type { PlaceOrderInput } from "../services/schemas.ts";
-import { getChartPreferencesFromStorage, updateChartPreferences } from "../hooks/useChartPreferences.ts";
+import { getChartPreferencesFromStorage, updateChartPreferences, type ChartPreferences } from "../hooks/useChartPreferences.ts";
 import { useAlertLog } from "../ocd/alerts.ts";
 import { useAuthStore, useTradingStore } from "../services/store.tsx";
 import { readTraderPrefs, writeTraderPrefs } from "../hooks/useTraderPreferences.ts";
@@ -23,6 +23,7 @@ import { hexToHslTriplet } from "./trading/utils.ts";
 import { registerCommand, unregisterCommand } from "../lib/commands.ts";
 import { settingsSync, SETTINGS_BOOTSTRAP } from "../lib/settings-sync.ts";
 import { ListTree, X } from "lucide-react";
+import { ModeSwitcher, useWorkspaceMode, type WorkspaceMode } from "./trading/WorkspaceMode.tsx";
 
 /**
  * The default terminal layout.
@@ -108,6 +109,66 @@ const MarketClosedBanner = lazy(() =>
     default: module.MarketClosedBanner,
   })),
 );
+const LabPanel = lazy(() =>
+  import("./trading/LabPanel.tsx").then((module) => ({ default: module.LabPanel })),
+);
+const OcdJournalPanel = lazy(() =>
+  import("./trading/OcdJournalPanel.tsx").then((module) => ({
+    default: module.OcdJournalPanel,
+  })),
+);
+const TradeJournalPanel = lazy(() =>
+  import("../components/trading-dialogs/TradeJournalPanel.tsx").then((module) => ({
+    default: module.TradeJournalPanel,
+  })),
+);
+const SettingsHub = lazy(() =>
+  import("./trading/SettingsHub.tsx").then((module) => ({ default: module.SettingsHub })),
+);
+
+function SettingsMode({
+  onClose,
+  selectedSymbol,
+  timeframe,
+  isDark,
+  prefs,
+  activePlugins,
+  onTogglePlugin,
+  hasAccount,
+}: {
+  onClose: () => void;
+  selectedSymbol: string;
+  timeframe: string;
+  isDark: boolean;
+  prefs: ChartPreferences;
+  activePlugins: string[];
+  onTogglePlugin: (id: string) => void;
+  hasAccount: boolean;
+}) {
+  const userId = useAuthStore((s) => s.user?.id);
+  const [initial] = useState<"accounts" | undefined>(() => {
+    const stored = readTraderPrefs(userId);
+    if (stored.settings_hub_section) return undefined;
+    writeTraderPrefs({ ...stored, settings_hub_section: "accounts" }, userId);
+    return "accounts";
+  });
+  return (
+    <Suspense fallback={null}>
+      <SettingsHub
+        open
+        initialSection={initial}
+        onClose={onClose}
+        selectedSymbol={selectedSymbol}
+        timeframe={timeframe}
+        isDark={isDark}
+        prefs={prefs}
+        activePlugins={activePlugins}
+        onTogglePlugin={onTogglePlugin}
+        hasAccount={hasAccount}
+      />
+    </Suspense>
+  );
+}
 
 type BottomTab =
   | "positions"
@@ -296,6 +357,14 @@ export function TradingPage() {
   );
   /** 61.2 `ui.zen`: hide every panel without touching the saved layout. */
   const [zen, setZen] = useState(() => readPanelsCache().zen ?? false);
+  const { mode, setMode } = useWorkspaceMode();
+  const previousModeRef = useRef<WorkspaceMode>("trading");
+  useEffect(() => {
+    if (mode !== "settings") previousModeRef.current = mode;
+  }, [mode]);
+  const modeSwitcher = <ModeSwitcher mode={mode} onChange={setMode} />;
+  const closeSettings = () =>
+    setMode(previousModeRef.current === "settings" ? "trading" : previousModeRef.current);
 
   // 69.5: persist the panel layout (local cache + account sync), and apply
   // the server's copy once the bootstrap lands. The apply runs once on
@@ -488,7 +557,63 @@ export function TradingPage() {
       updateChartPreferences({ stayInDrawingMode: !chartPrefs.stayInDrawingMode }),
     zen,
     onToggleZen: () => setZen((value) => !value),
+    modeSwitcher,
   };
+
+  if (mode === "lab" || mode === "journal") {
+    return (
+      <div className="flex flex-col h-full overflow-hidden bg-background">
+        <UiBridge />
+        <TradingOverlays symbol={selectedSymbol} />
+        {!zen && chartPrefs.showHeader && (
+          <div className="shrink-0" data-testid="terminal-toolbar">
+            <div className="flex items-center gap-1 border-b border-border/40 bg-card px-2 py-1 text-xs">
+              {modeSwitcher}
+            </div>
+          </div>
+        )}
+        <div className="min-h-0 flex-1 overflow-hidden" data-testid={`workspace-${mode}`}>
+          {mode === "lab" ? (
+            <Suspense fallback={<PanelSkeleton />}>
+              <LabPanel key={viewerId ?? "anon"} />
+            </Suspense>
+          ) : import.meta.env.VITE_OCD === "1" ? (
+            <Suspense fallback={<PanelSkeleton />}>
+              <OcdJournalPanel key={viewerId ?? "anon"} />
+            </Suspense>
+          ) : (
+            <div className="h-full overflow-auto">
+              <Suspense fallback={<PanelSkeleton />}>
+                <TradeJournalPanel
+                  entries={journalEntries}
+                  isLoading={journalLoading}
+                  accountId={activeAccountId}
+                  onCreateEntry={
+                    createJournal as unknown as (
+                      data: Partial<{ notes: string; tags: string[] }> & {
+                        notes: string;
+                        tags: string[];
+                      },
+                    ) => void
+                  }
+                  onUpdateEntry={
+                    updateJournal as unknown as (
+                      id: string,
+                      data: Partial<{ notes: string; tags: string[] }> & {
+                        notes: string;
+                        tags: string[];
+                      },
+                    ) => void
+                  }
+                  onDeleteEntry={deleteJournal}
+                />
+              </Suspense>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
 
@@ -860,6 +985,18 @@ export function TradingPage() {
           </Suspense>
         );
       })()}
+      {mode === "settings" && (
+        <SettingsMode
+          onClose={closeSettings}
+          selectedSymbol={selectedSymbol}
+          timeframe={timeframe}
+          isDark={isDark}
+          prefs={chartPrefs}
+          activePlugins={activePlugins}
+          onTogglePlugin={handleTogglePlugin}
+          hasAccount={Boolean(account)}
+        />
+      )}
     </div>
   );
 }

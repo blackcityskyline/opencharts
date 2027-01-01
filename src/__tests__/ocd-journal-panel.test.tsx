@@ -229,9 +229,10 @@ it("remembers the account filter per viewer", async () => {
   first.unmount();
 
   const recorded = install({});
-  render(<OcdJournalPanel baseUrl="http://ocd.test" />);
+  const second = render(<OcdJournalPanel baseUrl="http://ocd.test" />);
   expect((await screen.findByLabelText("Account") as HTMLSelectElement).value).toBe("group:Prop");
   await waitFor(() => expect(recorded.some((row) => row.url.searchParams.get("group") === "Prop")).toBe(true));
+  second.unmount();
 
   useAuthStore.setState({ user: { id: "journal-u2" } as never });
   install({});

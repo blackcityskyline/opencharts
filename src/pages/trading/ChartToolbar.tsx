@@ -44,7 +44,7 @@ import {
   Triangle,
   Type,
 } from "lucide-react";
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useChartPreferences, updateChartPreferences } from "../../hooks/useChartPreferences.ts";
 import type { IndicatorType } from "../../lib/indicator-plugins/registry.ts";
 import type { IndicatorInstance } from "../../lib/indicator-plugins/types.ts";
@@ -72,6 +72,7 @@ import { ScrollHint } from "../../components/ScrollHint.tsx";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
 import { getPipDigits, spreadInPips, tickSizeDecimals } from "./utils.ts";
 import { MenuButton, ToolbarDropdown } from "./toolbar-menu.tsx";
+import { ModeSwitcher } from "./WorkspaceMode.tsx";
 // Menus, the picker and the trading guard are opened from the toolbar; keeping
 // them out of the entry chunk is 47.1, the toolbar itself stays eager.
 const TradingGuard = lazy(() =>
@@ -145,6 +146,7 @@ export interface ChartToolbarProps {
   onToggleStayInDrawingMode?: () => void;
   zen?: boolean;
   onToggleZen?: () => void;
+  modeSwitcher?: ReactNode;
   onOpenIndicatorSettings?: (uid: string) => void;
 }
 const DRAWING_TOOLS = [
@@ -219,6 +221,7 @@ export function ChartToolbar({
   onToggleStayInDrawingMode,
   zen = false,
   onToggleZen,
+  modeSwitcher,
 }: ChartToolbarProps) {
   const [showSymbolSearch, setShowSymbolSearch] = useState(false);
   const [favorites, setFavorites] = useState<Timeframe[]>(loadFavorites);
@@ -467,6 +470,7 @@ export function ChartToolbar({
       wrapperClassName="shrink-0 border-b border-border/40 bg-card"
       className="flex items-center gap-1 px-2 py-1 text-xs flex-nowrap md:overflow-visible"
     >
+      {modeSwitcher ?? <ModeSwitcher />}
       <div className="relative shrink-0">
         <button
           onClick={() => setShowSymbolSearch(true)}

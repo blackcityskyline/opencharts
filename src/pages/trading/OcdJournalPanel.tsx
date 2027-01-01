@@ -21,6 +21,10 @@ import {
 import { accountsApi, type OcdAccount } from "../../ocd/trading.ts";
 import { TradeDetailDrawer } from "./TradeDetailDrawer.tsx";
 import { JournalImportDialog } from "./JournalImportDialog.tsx";
+import { useAuthStore } from "../../services/store.tsx";
+import { readTraderPrefs, writeTraderPrefs } from "../../hooks/useTraderPreferences.ts";
+
+const JOURNAL_VIEW_PREF = "workspace_journal_account";
 
 const GROUPINGS = ["none", "tag", "session", "weekday", "hour", "symbol", "setup", "account", "month"] as const;
 
@@ -138,6 +142,7 @@ const selectClass =
   "rounded border border-border bg-transparent px-1.5 py-0.5 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary";
 
 export function OcdJournalPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }) {
+  const userId = useAuthStore((s) => s.user?.id);
   const [accounts, setAccounts] = useState<OcdAccount[]>([]);
   const [tags, setTags] = useState<JournalTag[]>([]);
   const [trades, setTrades] = useState<JournalTrade[]>([]);
@@ -146,7 +151,9 @@ export function OcdJournalPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [account, setAccount] = useState("all");
+  const [account, setAccount] = useState(
+    () => readTraderPrefs(userId)[JOURNAL_VIEW_PREF] || "all",
+  );
   const [symbol, setSymbol] = useState("");
   const [side, setSide] = useState("");
   const [result, setResult] = useState("");
@@ -160,6 +167,13 @@ export function OcdJournalPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }
   const [openTrade, setOpenTrade] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [version, setVersion] = useState(0);
+
+  useEffect(() => {
+    const prefs = readTraderPrefs(userId);
+    if (prefs[JOURNAL_VIEW_PREF] !== account) {
+      writeTraderPrefs({ ...prefs, [JOURNAL_VIEW_PREF]: account }, userId);
+    }
+  }, [account, userId]);
 
   useEffect(() => {
     let cancelled = false;

@@ -23,6 +23,10 @@ import {
 } from "../../ocd/lab.ts";
 import { onOcdTrade } from "../../ocd/sync.ts";
 import { ExperimentsPanel } from "./ExperimentsPanel.tsx";
+import { useAuthStore } from "../../services/store.tsx";
+import { readTraderPrefs, writeTraderPrefs } from "../../hooks/useTraderPreferences.ts";
+
+const LAB_VIEW_PREF = "workspace_lab_account";
 
 function money(value: number | null): string {
   if (value == null) return "—";
@@ -55,9 +59,19 @@ const GROUPS = ["session", "hour", "symbol"] as const;
 type GroupKey = (typeof GROUPS)[number];
 
 export function LabPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }) {
+  const userId = useAuthStore((s) => s.user?.id);
   const [rows, setRows] = useState<LabRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(
+    () => readTraderPrefs(userId)[LAB_VIEW_PREF] || null,
+  );
+  useEffect(() => {
+    if (!selected) return;
+    const prefs = readTraderPrefs(userId);
+    if (prefs[LAB_VIEW_PREF] !== selected) {
+      writeTraderPrefs({ ...prefs, [LAB_VIEW_PREF]: selected }, userId);
+    }
+  }, [selected, userId]);
   const [detail, setDetail] = useState<LabDetail | null>(null);
   const [stats, setStats] = useState<JournalStats | null>(null);
   const [groups, setGroups] = useState<Record<GroupKey, GroupRow[]>>({
