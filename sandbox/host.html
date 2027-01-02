@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>OpenCharts script sandbox</title>
+  </head>
+  <body>
+    <!-- Both files are served from /sandbox/ with the sandbox CSP:
+         default-src 'none'; script-src 'self' 'unsafe-eval' blob:; worker-src blob:.
+         worker.js is generated data (`self.__OC_SDK_WORKER__ = "…"`), not the
+         Worker itself; host.js runs it from a blob inside this opaque origin. -->
+    <script src="/sandbox/worker.js"></script>
+    <script src="/sandbox/host.js"></script>
+  </body>
+</html>

@@ -1,0 +1,1 @@
+const m=new Map;function e(t,a){const o=`${t}:${a}`;let n=m.get(o);return n||(n=new Intl.NumberFormat("en-US",{minimumFractionDigits:t,maximumFractionDigits:a}),m.set(o,n)),n}function i(t){if(typeof t!="number"||!Number.isFinite(t)||t<=0)return"--";const a=Math.floor(Math.log10(t)),o=Math.min(10,Math.max(0,5-a)),n=t>=1e3?0:Math.min(o,2);return e(n,o).format(t)}export{i as f};
