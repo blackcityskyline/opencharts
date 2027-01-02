@@ -1,0 +1,377 @@
+<title>Lab layout mockup</title>
+<meta name="claude:search" content="Clickable mockup of a trading terminal Lab screen for manual backtesting: workspace tabs, two-row top bar, chart with a long/short position tool, replay bar under the chart, one narrow right sidebar with order ticket and account numbers, and a bottom panel with trades, sessions and statistics. Also called a wireframe of the opencharts Lab.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+:root{
+  /* layout concept: chart is the stage; controls sit next to where the eye already is; tables live at the bottom */
+  --bg:#0d1118; --panel:#0e131b; --panel2:#131924; --line:#1a2130; --line2:#252e3f;
+  --fg:#d5dbe6; --dim:#7b8699; --accent:#2fd0a5; --accent-soft:rgba(47,208,165,.14);
+  --up:#2fd0a5; --down:#ef5f72; --warn:#e6b450;
+  --r-ctl:8px; --r-card:12px; --r-pill:999px;
+  --font:Inter,system-ui,-apple-system,Segoe UI,sans-serif; --mono:"JetBrains Mono",ui-monospace,Menlo,monospace;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--fg);font-family:var(--font);font-size:12px}
+body{padding-block:16px;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+h1{font-size:15px;margin:0 0 4px;font-weight:600}
+.lead{color:var(--dim);margin:0 0 12px;max-width:80ch;line-height:1.5}
+.scroller{overflow-x:auto;border-radius:var(--r-card);border:1px solid var(--line)}
+.app{min-width:980px;height:720px;display:grid;grid-template-rows:34px 34px 1fr;background:var(--bg)}
+button,select,input{font:inherit;color:inherit}
+.btn{background:transparent;border:1px solid transparent;border-radius:var(--r-ctl);height:26px;min-width:26px;padding:0 8px;display:inline-flex;align-items:center;gap:6px;cursor:pointer;color:var(--fg)}
+.btn:hover{background:var(--panel2)}
+.btn.on{background:var(--accent-soft);color:var(--accent)}
+.btn.outline{border-color:var(--line2)}
+.ic{width:15px;height:15px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.row{display:flex;align-items:center;gap:4px;padding:0 8px;background:var(--panel);border-bottom:1px solid var(--line);min-width:0}
+.sp{flex:1}
+.div{width:1px;height:16px;background:var(--line);margin:0 6px}
+.tab{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:var(--r-ctl);border:1px solid transparent;color:var(--dim);cursor:pointer}
+.tab.on{background:var(--panel2);border-color:var(--line2);color:var(--fg)}
+.tab .x{opacity:.5}
+.search{display:flex;align-items:center;gap:8px;border:1px solid var(--line2);border-radius:var(--r-pill);height:26px;padding:0 12px;color:var(--dim);min-width:190px}
+.kbd{border:1px solid var(--line2);border-radius:5px;padding:0 5px;font-size:10px;color:var(--dim)}
+.avatar{width:24px;height:24px;border-radius:50%;background:var(--accent-soft);color:var(--accent);display:grid;place-items:center;font-weight:600;font-size:11px;border:1px solid var(--line2)}
+.body{display:grid;grid-template-columns:38px 1fr 248px;grid-template-rows:1fr 188px;min-height:0}
+.rail{grid-row:1/3;background:var(--panel);border-right:1px solid var(--line);display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 0}
+.stage{display:grid;grid-template-rows:1fr 34px;min-height:0;min-width:0;position:relative}
+.chart{position:relative;min-height:0;background:var(--bg)}
+.chart svg{display:block;width:100%;height:100%}
+.legend{position:absolute;left:10px;top:8px;display:flex;gap:10px;align-items:center;color:var(--dim)}
+.legend b{color:var(--fg);font-size:13px}
+.mono{font-family:var(--mono)}
+.toolbar{position:absolute;left:50%;top:10px;transform:translateX(-50%);display:flex;gap:4px;align-items:center;background:var(--panel2);border:1px solid var(--line2);border-radius:var(--r-card);padding:4px 6px}
+.toolbar .btn.primary{background:var(--accent);color:#04241b;border-color:var(--accent);font-weight:600}
+.replay{display:flex;align-items:center;gap:6px;padding:0 10px;background:var(--panel);border-top:1px solid var(--line)}
+.slider{flex:1;height:4px;border-radius:4px;background:var(--line2);position:relative;min-width:60px}
+.slider i{position:absolute;left:0;top:0;bottom:0;width:38%;background:var(--accent);border-radius:4px}
+.slider u{position:absolute;left:38%;top:-4px;width:12px;height:12px;border-radius:50%;background:var(--fg);transform:translateX(-50%)}
+.side{background:var(--panel);border-left:1px solid var(--line);overflow:auto;min-width:0}
+.sidehead{padding:8px;border-bottom:1px solid var(--line)}
+.acct{width:100%;justify-content:space-between;border-color:var(--line2);height:30px}
+.sec{border-bottom:1px solid var(--line)}
+.sec>header{display:flex;align-items:center;justify-content:space-between;padding:8px 10px;cursor:pointer;font-weight:600;color:var(--fg)}
+.sec>header span{color:var(--dim);font-weight:400}
+.sec .content{padding:0 10px 10px;display:grid;gap:8px}
+.sec.closed .content{display:none}
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.buy,.sell{height:30px;border-radius:var(--r-ctl);border:1px solid;font-weight:600;cursor:pointer}
+.buy{background:rgba(47,208,165,.16);border-color:rgba(47,208,165,.5);color:var(--up)}
+.sell{background:rgba(239,95,114,.14);border-color:rgba(239,95,114,.5);color:var(--down)}
+.field{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.field label{display:grid;gap:3px;color:var(--dim);font-size:11px}
+.field input,.field select{height:26px;border-radius:var(--r-ctl);border:1px solid var(--line2);background:var(--bg);padding:0 8px}
+.kv{display:grid;grid-template-columns:1fr auto;gap:4px 8px}
+.kv span{color:var(--dim)}
+.down{color:var(--down)} .up{color:var(--up)}
+.bottom{grid-column:2/4;background:var(--panel);border-top:1px solid var(--line);display:grid;grid-template-rows:32px 1fr;min-height:0}
+.btabs{display:flex;align-items:center;gap:2px;padding:0 8px;border-bottom:1px solid var(--line)}
+.stats{display:flex;gap:14px;color:var(--dim)}
+.stats b{color:var(--fg);font-weight:500}
+.tbl{overflow:auto}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:5px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{color:var(--dim);font-weight:500;position:sticky;top:0;background:var(--panel)}
+tr.click:hover{background:var(--panel2);cursor:pointer}
+.pill{border:1px solid var(--line2);border-radius:var(--r-pill);padding:0 7px;font-size:10px;color:var(--dim)}
+.notes{margin-top:14px;display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px}
+.note{border:1px solid var(--line);border-radius:var(--r-card);padding:10px 12px;background:var(--panel)}
+.note b{display:block;margin-bottom:4px;font-size:12px}
+.note p{margin:0;color:var(--dim);line-height:1.5}
+.menu{position:absolute;z-index:5;background:var(--panel2);border:1px solid var(--line2);border-radius:var(--r-card);padding:4px;min-width:200px;box-shadow:0 8px 24px rgba(0,0,0,.4)}
+.menu div{padding:6px 8px;border-radius:6px;display:flex;justify-content:space-between;gap:16px;cursor:pointer}
+.menu div:hover{background:var(--accent-soft)}
+.menu small{color:var(--dim)}
+[hidden]{display:none!important}
+</style>
+
+<h1>Lab screen, proposed layout</h1>
+<p class="lead">Click around: the account dropdown, the sidebar sections, the bottom tabs, the trade row. This is a layout proposal, not a copy of anything: the chart keeps the stage, the replay bar sits right under it, one narrow sidebar holds only what you touch while trading, and every table lives in the bottom panel. Below the mock is the reasoning, step by step, so you can mark what is wrong.</p>
+
+<style>
+.app{position:relative}
+.body{grid-template-columns:minmax(0,1fr) auto;grid-template-rows:minmax(0,1fr) auto}
+.stagewrap{display:flex;min-width:0;min-height:0;position:relative}
+.stage{flex:1;min-width:0}
+.rail{grid-row:auto;border-right:1px solid var(--line);width:38px;flex:none}
+.rail.float{position:absolute;left:10px;top:60px;z-index:4;width:38px;border:1px solid var(--line2);border-radius:var(--r-card);background:var(--panel2);box-shadow:0 6px 20px rgba(0,0,0,.35)}
+.sidew{position:relative;width:var(--side-w,248px);min-width:0}
+.side{height:100%;border-left:1px solid var(--line);overflow-y:auto;overflow-x:hidden}
+.rsv{position:absolute;left:-4px;top:0;bottom:0;width:8px;cursor:col-resize;z-index:6}
+.rsv:hover,.rsh:hover{background:var(--accent-soft)}
+.bottomw{grid-column:1/3;position:relative;height:var(--bot-h,190px)}
+.bottom{grid-column:auto;height:100%;overflow:hidden}
+.rsh{position:absolute;left:0;right:0;top:-4px;height:8px;cursor:row-resize;z-index:6}
+.toolbar{white-space:nowrap;top:36px}table{font-size:12px}.pill{display:inline-block;line-height:16px}
+.toolbar .btn{white-space:nowrap;padding:0 12px}
+.pill{white-space:nowrap}
+.replay.float{position:absolute;left:50%;transform:translateX(-50%);bottom:14px;width:min(760px,90%);border:1px solid var(--line2);border-radius:var(--r-card);box-shadow:0 6px 20px rgba(0,0,0,.35);background:var(--panel2);height:36px;z-index:4}
+.stage{grid-template-rows:1fr auto}
+.stage.floatrep{grid-template-rows:1fr}
+.replay{height:34px}
+.side .field label,.side .field input,.side .field select{min-width:0;width:100%}
+.buy,.sell{display:grid;place-items:center;line-height:1.1;height:40px;font-size:12px;min-width:0}
+.buy small,.sell small{font-weight:400;font-family:var(--mono);font-size:11px}
+.sec .content{min-width:0}
+.cell-edit{border-bottom:1px dashed var(--dim);cursor:pointer;padding:1px 3px;border-radius:4px}
+.cell-edit:hover{background:var(--accent-soft);color:var(--accent);border-bottom-color:var(--accent)}
+.rowbtn{height:22px;padding:0 8px;font-size:11px}
+.news{position:absolute;bottom:6px;width:9px;height:9px;border-radius:50%;border:0;cursor:pointer;transform:translateX(-50%);padding:0}
+.news.hi{background:var(--down)}.news.md{background:var(--warn)}
+.bal{display:flex;gap:14px;color:var(--dim);white-space:nowrap}.bal b{color:var(--fg);font-weight:500}
+.btabs{overflow:hidden}
+.search-ov{position:absolute;inset:0;z-index:9;background:rgba(5,7,10,.55);display:grid;place-items:start center;padding-top:70px}
+.search-ov>div{background:var(--panel2);border:1px solid var(--line2);border-radius:var(--r-card)}
+.search-ov input{width:100%;height:30px;border-radius:var(--r-pill);border:1px solid var(--line2);background:var(--bg);padding:0 12px;margin-bottom:8px}
+.search-ov .it{display:flex;justify-content:space-between;padding:6px 8px;border-radius:6px;cursor:pointer}.search-ov .it:hover{background:var(--accent-soft)}
+.pop{position:absolute;z-index:8;background:var(--panel2);border:1px solid var(--line2);border-radius:var(--r-card);padding:10px;display:grid;gap:6px;min-width:190px;box-shadow:0 8px 24px rgba(0,0,0,.4)}
+.symbtn{font-size:13px;font-weight:600}
+.tabs2{display:flex;border-bottom:1px solid var(--line)}
+.tabs2 .btn{flex:1;justify-content:center;border-radius:0;height:30px}
+.tabs2 .btn.on{box-shadow:inset 0 -2px var(--accent)}
+.alrow{display:flex;justify-content:space-between;gap:8px;padding:8px 10px;border-bottom:1px solid var(--line)}
+.alrow span{color:var(--dim)}
+</style>
+<style>
+.sumrow{display:flex;gap:14px;align-items:center;padding:3px 10px;font-size:11px;color:var(--dim);border-bottom:1px solid var(--line);white-space:nowrap;overflow:hidden}.sumrow b{color:var(--fg);font-weight:500}.sumrow .dv{width:1px;height:12px;background:var(--line2)}
+.bottom{grid-template-rows:32px auto 1fr}
+.typeseg{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--line2);border-radius:var(--r-ctl);overflow:hidden}.typeseg button{background:none;border:0;height:26px;cursor:pointer;color:var(--dim);font-size:11px;padding:0}.typeseg button.on{background:var(--accent-soft);color:var(--accent)}
+.calc{display:grid;grid-template-columns:1fr auto;gap:3px 8px;padding:8px;border:1px solid var(--line);border-radius:var(--r-ctl);font-size:11px}.calc span{color:var(--dim)}
+.split{display:inline-flex}.split .btn:first-child{border-top-right-radius:0;border-bottom-right-radius:0}.split .btn:last-child{border-top-left-radius:0;border-bottom-left-radius:0;border-left:0;padding:0 6px}
+.search-ov{overflow:auto}
+.launch,.sym{width:min(760px,94%);background:var(--panel2);border:1px solid var(--line2);border-radius:var(--r-card);padding:0;overflow:hidden}
+.sym{width:min(900px,96%)}
+.lin{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line)}.lin input{flex:1;border:0;background:none;margin:0;height:24px;padding:0;outline:0}
+.lgrid{display:grid;grid-template-columns:1fr 1fr;gap:4px 18px;padding:10px 14px}
+.search-ov h6{margin:8px 0 4px;color:var(--dim);font-size:10px;letter-spacing:.06em;text-transform:uppercase;font-weight:600}
+.lfoot{padding:8px 14px;border-top:1px solid var(--line);color:var(--dim);display:flex;gap:8px;align-items:center}
+.chip{border:1px solid var(--line2);border-radius:var(--r-pill);padding:2px 10px;font-weight:600}
+.cats{display:flex;gap:4px;padding:8px 14px;border-bottom:1px solid var(--line)}.cats button{border:1px solid transparent;background:none;border-radius:var(--r-pill);padding:4px 12px;cursor:pointer;color:var(--dim)}.cats .on{background:var(--fg);color:var(--bg)}
+.cols{display:grid;grid-template-columns:170px 1.3fr 1fr;height:330px}.cols>div{padding:4px 10px;overflow:auto;border-right:1px solid var(--line)}.cols>div:last-child{border:0}
+.c1 .it.on,.ar.on{background:var(--panel)}
+.ar{display:grid;grid-template-columns:1fr 60px auto;grid-template-rows:auto auto;gap:0 10px;padding:8px;border-radius:8px;cursor:pointer;align-items:center}.ar:hover{background:var(--panel)}.ar b{grid-column:1}.ar small{grid-column:1;color:var(--dim)}.ar svg{grid-row:1/3;grid-column:2;width:60px;height:20px}.ar div{grid-row:1/3;grid-column:3;text-align:right}
+.dr{padding:8px;border-bottom:1px solid var(--line);position:relative}.dr small{display:block;color:var(--dim)}.dr .pill{position:absolute;right:6px;top:8px}
+.pop .row2{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
+.pop input[type=range]{width:100%}
+.pop label{display:grid;gap:3px;color:var(--dim);font-size:11px}
+.pop input,.pop select{height:26px;border-radius:8px;border:1px solid var(--line2);background:var(--bg);color:var(--fg);padding:0 8px}
+</style>
+<div class="scroller"><div class="app" id="app">
+  <!-- ROW 1: mode + workspaces -->
+  <div class="row">
+    <button class="btn outline" id="modeBtn"><svg class="ic" viewBox="0 0 24 24"><path d="M9 3v6L4 19a2 2 0 0 0 2 3h12a2 2 0 0 0 2-3l-5-10V3M8 3h8"/></svg>Lab<svg class="ic" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+    <span class="div"></span>
+    <button class="btn" title="Workspaces"><svg class="ic" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+    <span class="tab on">EURUSD · Lab test <span class="x">×</span></span>
+    <span class="tab">Gold · 1h <span class="x">×</span></span>
+    <button class="btn" id="newTab" title="New tab: choose a layout"><svg class="ic" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+    <span class="sp"></span>
+    <div class="search" id="srch"><svg class="ic" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>Search <span class="kbd">Ctrl K</span></div>
+    <button class="btn" title="Trading is locked"><svg class="ic" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></button>
+    <button class="btn" title="Account menu" id="acctBtn"><span class="avatar">T</span></button>
+  </div>
+  <!-- ROW 2: chart tools -->
+  <div class="row">
+    <button class="btn symbtn" id="symBtn" title="Change symbol  (opens search)">EURUSD</button>
+    <button class="btn">5m</button><button class="btn on">15m</button><button class="btn">1h</button><button class="btn"><svg class="ic" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button>
+    <span class="div"></span>
+    <button class="btn" title="Chart type"><svg class="ic" viewBox="0 0 24 24"><path d="M7 4v16M17 4v16M5 8h4v7H5zM15 6h4v9h-4z"/></svg></button>
+    <button class="btn" title="Indicators  I"><svg class="ic" viewBox="0 0 24 24"><path d="M3 17l5-6 4 3 8-9"/></svg></button>
+    <button class="btn" title="Drawing  D"><svg class="ic" viewBox="0 0 24 24"><path d="M4 20l4-1L20 7a2.1 2.1 0 0 0-3-3L5 16z"/></svg></button>
+    <button class="btn" title="Replay  R"><svg class="ic" viewBox="0 0 24 24"><path d="M11 6 3 12l8 6zM21 6l-8 6 8 6z"/></svg></button>
+    <button class="btn" id="bellBtn" title="Alerts and notifications"><svg class="ic" viewBox="0 0 24 24"><path d="M6 17V11a6 6 0 0 1 12 0v6l1.5 2h-15zM10 21h4"/></svg></button>
+    <button class="btn" id="cfgBtn" title="Chart settings"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M19 5l-2 2M7 17l-2 2"/></svg></button>
+    <span class="sp"></span>
+    <button class="btn outline on" id="sideBtn" title="Sidebar panels and visibility"><svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>Sidebar ▾</button>
+  </div>
+  <div class="body">
+    <div class="stagewrap" id="stagewrap">
+      <div class="rail" id="rail">
+        <button class="btn" id="pinRail" title="Unpin: make it a floating island"><svg class="ic" viewBox="0 0 24 24"><path d="M12 17v5M9 3h6l-1 7 3 3H7l3-3z"/></svg></button>
+        <button class="btn on" title="Cursor"><svg class="ic" viewBox="0 0 24 24"><path d="m5 3 14 8-6 2-2 6z"/></svg></button>
+        <button class="btn" title="Lines"><svg class="ic" viewBox="0 0 24 24"><path d="M4 20 20 4"/></svg></button>
+        <button class="btn" title="Long / short position"><svg class="ic" viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="6" rx="1"/><rect x="5" y="12" width="14" height="8" rx="1"/></svg></button>
+        <button class="btn" title="Shapes"><svg class="ic" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="2"/></svg></button>
+        <button class="btn" title="Text"><svg class="ic" viewBox="0 0 24 24"><path d="M5 6h14M12 6v13"/></svg></button>
+        <span class="sp"></span>
+        <button class="btn" title="Hide drawings"><svg class="ic" viewBox="0 0 24 24"><path d="M3 3l18 18M10.6 6.2A9 9 0 0 1 21 12a9 9 0 0 1-3 3.6M6 7.4A9 9 0 0 0 3 12c2 4 5 6 9 6a9 9 0 0 0 3-.5"/></svg></button>
+      </div>
+      <div class="stage" id="stage">
+        <div class="chart" id="chart">
+          <div class="legend"><b>EURUSD</b><span>15m</span><span class="mono">O 1.09972 H 1.09990 L 1.09921 C 1.09932</span></div>
+          <div class="toolbar"><span class="pill">Long · 5.2R</span><span class="mono" style="color:var(--dim)">risk 1% · 1.14 lot</span><button class="btn primary">Use as trade</button><button class="btn outline">Fill now</button><button class="btn" title="Delete"><svg class="ic" viewBox="0 0 24 24"><path d="M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13"/></svg></button></div>
+          <svg id="svg" preserveAspectRatio="none"></svg>
+          <div id="newsdots"></div>
+        </div>
+        <div class="replay" id="replay">
+          <button class="btn" id="pinRep" title="Unpin: make it a floating island"><svg class="ic" viewBox="0 0 24 24"><path d="M12 17v5M9 3h6l-1 7 3 3H7l3-3z"/></svg></button>
+          <span class="div"></span>
+          <button class="btn" title="Step back  ←"><svg class="ic" viewBox="0 0 24 24"><path d="M19 5v14M17 12 7 5v14z"/></svg></button>
+          <button class="btn on" title="Play / pause  Space"><svg class="ic" viewBox="0 0 24 24"><path d="M7 4v16l13-8z"/></svg></button>
+          <button class="btn" title="Step forward  →"><svg class="ic" viewBox="0 0 24 24"><path d="M5 5v14M7 12l10-7v14z"/></svg></button>
+          <button class="btn outline">1x ▾</button><button class="btn outline">1 min ▾</button>
+          <div class="slider"><i></i><u></u></div>
+          <button class="btn outline mono">2026-12-18 08:15</button>
+          <button class="btn outline" title="Jump to session open  N / P">London ▾ ⏮ ⏭</button>
+          <span class="split"><button class="btn outline" id="rndBtn" title="Jump to a random day  X">🎲 Random day</button><button class="btn outline" id="rndCfg" title="Random day settings">▾</button></span>
+          <button class="btn" title="End / discard session">⋯</button>
+        </div>
+      </div>
+    </div>
+    <div class="sidew" id="sidew"><div class="rsv" id="rsv" title="Drag to resize; drag to the edge to hide"></div>
+      <aside class="side">
+        <div class="sidehead"><button class="btn acct" id="acctSel"><span><b>Paper lab</b> <span style="color:var(--dim)">$10,000</span></span><svg class="ic" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></button></div>
+        <div class="sec" id="sec-order"><header data-sec>Order <span>▾</span></header>
+          <div class="content">
+            <div class="typeseg" id="otype"><button class="on">Market</button><button>Limit</button><button>Stop</button><button>Stop-limit</button></div>
+            <div class="field" id="pricef" hidden><label>Price<input value="1.10220"></label><label id="trigl" hidden>Trigger<input value="1.10200"></label></div>
+            <div class="seg"><button class="buy">Buy<small>1.09980</small></button><button class="sell">Sell<small>1.09970</small></button></div>
+            <div class="field"><label>Risk<select><option>1 %</option><option>$ 100</option><option>Fixed lots</option></select></label><label>Lots<input value="1.14"></label></div>
+            <div class="field"><label>Stop<input value="1.09892"></label><label>Take profit<input value="1.10440"></label></div>
+            <div class="calc mono">
+              <span>Stop distance</span><b>8.8 pips</b>
+              <span>Loss at stop</span><b class="down">−$100.32</b>
+              <span>Target distance</span><b>46.0 pips</b>
+              <span>Profit at target</span><b class="up">+$524.40</b>
+              <span>Reward : risk</span><b>5.2 R</b>
+              <span>Spread + commission</span><b>$11.40</b>
+              <span>Margin (1:30)</span><b>$4,179</b>
+            </div>
+                      </div></div>
+        <div class="sec" id="sec-alerts" hidden><header data-sec>Alerts <span>▾</span></header>
+          <div class="content" style="padding:0 0 6px"><button class="btn outline" style="margin:0 10px 4px">+ New alert on EURUSD</button>
+            <div class="alrow"><div><b>EURUSD &gt; 1.10500</b><br><span>price · once</span></div><span class="pill">active</span></div>
+            <div class="alrow"><div><b>EURUSD &lt; 1.09200</b><br><span>price · repeat</span></div><span class="pill">active</span></div>
+            <div class="alrow"><div><b>NFP in 15 min</b><br><span>news · high</span></div><span class="pill">14:15</span></div></div></div>
+        <div class="sec" id="sec-notes"><header data-sec>Notes <span>▾</span></header>
+          <div class="content"><input placeholder="Write a dated note" style="height:26px;border-radius:8px;border:1px solid var(--line2);background:var(--bg);padding:0 8px;width:100%"><div class="pill" style="width:max-content">tag: london-sweep</div></div></div>
+        <div class="sec" id="sec-watch" hidden><header data-sec>Watchlist <span>▾</span></header>
+          <div class="content"><div class="kv mono"><span>EURUSD</span><b class="up">1.09980</b><span>GBPUSD</span><b class="down">1.26410</b><span>XAUUSD</span><b class="up">2,642.1</b></div></div></div>
+        <div class="sec" id="sec-cal" hidden><header data-sec>Economic calendar <span>▾</span></header>
+          <div class="content"><div class="kv"><span>13:30 USD</span><b>NFP</b><span>15:00 USD</span><b>ISM Services</b></div></div></div>
+      </aside></div>
+    <div class="bottomw" id="bottomw"><div class="rsh" id="rsh" title="Drag to resize; drag to the edge to hide"></div>
+      <div class="bottom">
+        <div class="btabs">
+          <button class="btn on" data-t="pos">Positions</button><button class="btn" data-t="ord">Orders</button><button class="btn" data-t="his">History</button><button class="btn" data-t="news">News</button>
+          <button class="btn" data-t="ses">Sessions</button><button class="btn" data-t="sta">Statistics</button><button class="btn" data-t="exp">Experiments</button>
+          <span class="sp"></span>
+          <div class="bal mono" hidden><span>Balance <b>$9,935.52</b></span><span>Equity <b>$9,935.52</b></span><span>P&amp;L <b class="down">−$64.48</b></span><span>Risk <b>$100</b></span><span class="div" style="margin:0"></span><span>Trades <b>3</b></span><span>Win <b>33%</b></span><span>Avg R <b>−0.6</b></span></div>
+        </div>
+        <div class="sumrow mono"><span>Balance <b>$9,935.52</b></span><span>Equity <b>$9,935.52</b></span><span>P&amp;L <b class="down">−$64.48</b></span><span>Open risk <b>$100</b></span><span>Margin <b>$4,179</b></span><span class="dv"></span><span>Trades <b>3</b></span><span>Win <b>33%</b></span><span>Avg R <b>−0.6</b></span></div>
+        <div class="tbl" id="tbl"></div>
+      </div>
+    </div>
+  </div>
+  <div class="menu" id="menuNew" hidden style="left:330px;top:34px;min-width:250px"><div style="color:var(--dim)">New tab with layout</div><div>Single chart <small>1</small></div><div>Two charts, side by side <small>1×2</small></div><div>Two charts, stacked <small>2×1</small></div><div>Four charts <small>2×2</small></div><div>Main + two small <small>1+2</small></div><div style="border-top:1px solid var(--line);margin-top:4px;color:var(--dim)">Saved layouts</div><div>London sweeps <small>EURUSD · 15m + 1h</small></div><div>Gold + DXY <small>2 charts</small></div></div>
+  <div class="menu" id="menuPan" hidden style="right:8px;top:68px;min-width:250px"><div style="color:var(--dim)">Sidebar panels</div></div>
+  <div class="menu" id="menuRnd" hidden style="left:0;bottom:0;min-width:260px;cursor:default"></div>
+  <div class="menu" id="menuMode" hidden style="left:8px;top:34px"><div>Trading <small>Alt 1</small></div><div>Lab <small>✓ Alt 2</small></div><div>Journal <small>Alt 3</small></div></div>
+  <div class="menu" id="menuAcct" hidden style="right:8px;top:34px;min-width:230px"><div><b>Owner</b><small>password session</small></div><div>Account settings</div><div>Trading accounts</div><div>Data sources</div><div>Connections and tokens</div><div>Keyboard shortcuts <small>?</small></div><div>Mode <small>Dark ▾</small></div><div>Color theme <small>Default ▾</small></div><div>Sign out</div></div>
+  <div class="menu" id="menuSel" hidden style="right:10px;top:136px;min-width:226px"><div>Paper lab <small>$10,000</small></div><div>London sweeps <small>$25,000</small></div><div>Asia fade <small>$5,000</small></div><div style="border-top:1px solid var(--line);margin-top:4px">+ New lab account…</div><div>Manage accounts…</div></div>
+  <div class="menu" id="menuCfg" hidden style="left:300px;top:68px;min-width:230px"><div id="optNews"><span>Show news on chart</span><small id="nv">on</small></div><div><span>Only high impact</span><small>off</small></div><div><span>Show trades on chart</span><small>on</small></div><div><span>Session shading</span><small>on</small></div></div>
+  <div class="search-ov" id="ov" hidden><div class="launch">
+    <div class="lin"><svg class="ic" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input placeholder="Search or type > for commands"><span class="kbd">Ctrl K</span></div>
+    <div class="lgrid">
+      <div><h6>Charts and markets</h6><div class="it"><span>EURUSD</span><small>Open chart</small></div><div class="it"><span>XAUUSD</span><small>Open chart</small></div><div class="it"><span>Compare symbols…</span><small>Open</small></div></div>
+      <div><h6>Panels and windows</h6><div class="it"><span>Alerts</span><small>Show in sidebar</small></div><div class="it"><span>Trade ticket</span><small>Show in sidebar</small></div><div class="it"><span>Positions and history</span><small>Bottom panel</small></div><div class="it"><span>News</span><small>Bottom panel</small></div></div>
+      <div><h6>Lab</h6><div class="it"><span>Start replay…</span><small>Start</small></div><div class="it"><span>Random day</span><small>Jump</small></div><div class="it"><span>New lab account</span><small>Create</small></div></div>
+      <div><h6>Settings and help</h6><div class="it"><span>Chart settings</span><small>Open</small></div><div class="it"><span>Trading accounts</span><small>Open</small></div><div class="it"><span>Data sources</span><small>Open</small></div><div class="it"><span>Keyboard shortcuts</span><small>?</small></div></div>
+    </div>
+    <div class="lfoot"><span class="kbd">↑↓</span> Move <span class="kbd">↵</span> Open <span class="kbd">Esc</span> Close</div></div></div>
+  <div class="search-ov" id="ov2" hidden><div class="sym">
+    <div class="lin"><span class="chip">EURUSD ×</span><input placeholder="Search markets. Try gold, or a ratio like EURUSD/GBPUSD"><span class="kbd">Esc</span></div>
+    <div class="cats"><button class="on">All</button><button>Forex</button><button>Metals</button><button>Crypto</button><button>Indices</button><button>Stocks</button><button>Futures</button><button>Commodities</button></div>
+    <div class="cols">
+      <div class="c1"><h6>Browse</h6><div class="it on"><span>All</span><small>✓</small></div><div class="it"><span>Forex</span></div><div class="it"><span>Metals</span></div><div class="it"><span>Crypto</span></div><div class="it"><span>Indices</span></div><h6>Sources</h6><div class="it"><span>OANDA</span></div><div class="it"><span>Pepperstone</span></div><div class="it"><span>Fusion Markets</span></div><h6>Compare on chart</h6><div class="it on"><span>None</span><small>✓</small></div><div class="it"><span>Same % scale</span></div><div class="it"><span>New price scale</span></div><div class="it"><span>New pane</span></div></div>
+      <div class="c2"><h6>Assets <span style="float:right">☆</span></h6>
+        <div class="ar on"><b>EURUSD</b><small>Euro / US Dollar · Forex</small><svg viewBox="0 0 60 20"><path d="M0 6 10 9 20 5 30 12 40 10 50 15 60 14" fill="none" stroke="#ef5f72"/></svg><div class="mono">1.09980<br><span class="down">↓ 0.12%</span></div></div>
+        <div class="ar"><b>GBPUSD</b><small>Pound / US Dollar · Forex</small><svg viewBox="0 0 60 20"><path d="M0 14 10 12 20 13 30 8 40 9 50 5 60 4" fill="none" stroke="#2fd0a5"/></svg><div class="mono">1.26410<br><span class="up">↑ 0.21%</span></div></div>
+        <div class="ar"><b>XAUUSD</b><small>Gold / US Dollar · Metals</small><svg viewBox="0 0 60 20"><path d="M0 12 10 10 20 11 30 6 40 7 50 4 60 3" fill="none" stroke="#2fd0a5"/></svg><div class="mono">2,642.1<br><span class="up">↑ 0.55%</span></div></div>
+        <div class="ar"><b>BTCUSD</b><small>Bitcoin · Crypto</small><svg viewBox="0 0 60 20"><path d="M0 5 10 8 20 6 30 11 40 13 50 12 60 16" fill="none" stroke="#ef5f72"/></svg><div class="mono">96,410<br><span class="down">↓ 1.40%</span></div></div></div>
+      <div class="c3"><h6>EURUSD <span style="font-weight:400;color:var(--dim)">Euro / US Dollar</span></h6>
+        <div class="dr"><b>Live price</b><small>Streaming, bid and ask</small></div>
+        <div class="dr"><b>OANDA</b><small>History back to 2005 · candles</small><span class="pill">default</span></div>
+        <div class="dr"><b>Pepperstone (cTrader)</b><small>History 3 years · tick data</small></div>
+        <div class="dr"><b>Fusion Markets</b><small>History 1 year</small></div></div>
+    </div>
+    <div class="lfoot"><span class="kbd">↑↓</span> Navigate <span class="kbd">↵</span> Open <span class="kbd">Esc</span> Close</div></div></div>
+</div></div>
+<div class="notes">
+  <div class="note"><b>1. The loop: step, read, act</b><p>The replay bar sits directly under the chart, so the eye never leaves it. Space plays, arrows step, N and P jump to the next or previous session open. A click on the date opens a calendar.</p></div>
+  <div class="note"><b>2. Act without travelling</b><p>Trades are opened by dragging the position tool on the chart. Its small bar floats next to it (Use as trade, Fill now). The sidebar ticket is the same thing with numbers, for when you prefer typing.</p></div>
+  <div class="note"><b>3. One sidebar, two views</b><p>Trade (account, ticket, notes) and Alerts. The bell in row 2 opens Alerts right there. Drag its edge to resize; drag to the edge or press Sidebar to hide it completely.</p></div>
+  <div class="note"><b>4. Numbers always visible</b><p>Balance, equity, P&amp;L, risk, trades, win rate and average R live in the bottom bar, in every tab. Tool rail and replay bar can be pinned or floating islands (pin button).</p></div>
+  <div class="note"><b>5. Tables at the bottom</b><p>Positions, Orders, History, Sessions, Statistics, Experiments. The same bottom panel as the Terminal. A click on a history row opens that trade on the chart with its position tool.</p></div>
+  <div class="note"><b>6. Accounts are one dropdown</b><p>Switch, create or manage lab accounts from the sidebar header. Editing name, goal, tags and limits is a dialog, not a permanent column.</p></div>
+</div>
+
+<script>
+(function(){
+  var $=function(i){return document.getElementById(i)};
+  var svg=$('svg'),W=1000,H=400;svg.setAttribute('viewBox','0 0 '+W+' '+H);
+  var s=7,r=function(){s=(s*9301+49297)%233280;return s/233280};
+  var n=120,p=1.0990,bw=W/n,out='',y=function(v){return H/2-(v-1.0990)*9000};
+  out+='<g stroke="#1a2130">';for(var g=1;g<6;g++)out+='<line x1="0" x2="'+W+'" y1="'+(g*H/6)+'" y2="'+(g*H/6)+'"/>';out+='</g>';
+  var ex,ey;
+  for(var i=0;i<n;i++){var o=p,c=o+(r()-.5)*0.0006+Math.sin(i/9)*0.00012,h=Math.max(o,c)+r()*0.0003,l=Math.min(o,c)-r()*0.0003;p=c;var col=c>=o?'#2fd0a5':'#ef5f72',x=i*bw+bw/2;
+    out+='<line x1="'+x+'" x2="'+x+'" y1="'+y(h)+'" y2="'+y(l)+'" stroke="'+col+'"/><rect x="'+(x-bw*.32)+'" y="'+Math.min(y(o),y(c))+'" width="'+bw*.64+'" height="'+Math.max(1.5,Math.abs(y(o)-y(c)))+'" fill="'+col+'"/>';if(i==75){ex=x;ey=y(c)}}
+  out+='<rect x="'+ex+'" y="'+(ey-95)+'" width="210" height="95" fill="rgba(47,208,165,.16)" stroke="#2fd0a5"/><rect x="'+ex+'" y="'+ey+'" width="210" height="28" fill="rgba(239,95,114,.16)" stroke="#ef5f72"/>';
+  out+='<text x="'+(ex+8)+'" y="'+(ey-78)+'" fill="#2fd0a5" font-size="12">TP 1.10440  +5.2R</text><text x="'+(ex+8)+'" y="'+(ey+20)+'" fill="#ef5f72" font-size="12">SL 1.09892</text>';
+  out+='<line x1="'+(76*bw)+'" x2="'+(76*bw)+'" y1="0" y2="'+H+'" stroke="#e6b450" stroke-dasharray="4 4"/>';
+  svg.innerHTML=out;
+  var NEWS=[{x:22,c:'md',t:'08:30 GBP Retail Sales',i:'medium'},{x:49,c:'hi',t:'13:30 USD NFP',i:'high'},{x:70,c:'md',t:'15:00 USD ISM Services',i:'medium'}];
+  var nd=$('newsdots');function drawNews(){nd.innerHTML='';if($('nv').textContent!=='on')return;NEWS.forEach(function(e){var b=document.createElement('button');b.className='news '+e.c;b.style.left=(e.x/n*100)+'%';b.title=e.t;b.onclick=function(ev){ev.stopPropagation();pop(ev,'<b>'+e.t+'</b><span style="color:var(--dim)">impact: '+e.i+' · forecast 1.2% · previous 0.9%</span><button class="btn outline">Open in News</button>')};nd.appendChild(b)})}
+  drawNews();
+  var app=$('app');
+  function pop(ev,html){var old=app.querySelector('.pop');if(old)old.remove();var a=app.getBoundingClientRect(),d=document.createElement('div');d.className='pop';d.innerHTML=html;d.style.left=Math.min(ev.clientX-a.left,a.width-230)+'px';d.style.top=Math.max(8,ev.clientY-a.top-130)+'px';d.onclick=function(e){e.stopPropagation()};app.appendChild(d)}
+  var T={
+   pos:'<table><tr><th>Symbol</th><th>Side</th><th>Lots</th><th>Entry</th><th>SL</th><th>TP</th><th>Open P&amp;L</th><th></th></tr><tr><td>EURUSD</td><td class="up">Buy</td><td>1.14</td><td>1.09980</td><td><span class="cell-edit" data-e="Stop loss" data-v="1.09892" title="Click to edit stop loss">1.09892</span></td><td><span class="cell-edit" data-e="Take profit" data-v="1.10440" title="Click to edit take profit">1.10440</span></td><td class="down">−$6.00</td><td style="text-align:right"><button class="btn outline rowbtn">Close all</button> <button class="btn outline rowbtn" id="partBtn">Partial ▾</button></td></tr></table>',
+   ord:'<table><tr><th>Symbol</th><th>Side</th><th>Type</th><th>Lots</th><th>Price</th><th>SL</th><th>TP</th><th></th></tr><tr><td>EURUSD</td><td class="down">Sell</td><td>Limit</td><td>0.30</td><td>1.10220</td><td><span class="cell-edit" data-e="Stop loss" data-v="1.10300">1.10300</span></td><td><span class="cell-edit" data-e="Take profit" data-v="1.09800">1.09800</span></td><td><button class="btn outline rowbtn">Cancel</button></td></tr></table>',
+   his:'<table><tr><th>Opened (app zone)</th><th>Closed</th><th>Side</th><th>Result</th><th>R</th><th>Session</th><th>Note</th></tr><tr class="click"><td>12-18 08:15</td><td>12-18 09:40</td><td class="up">Buy</td><td class="down">−$50.00</td><td>−1.0</td><td>London</td><td>swept Asia low</td></tr><tr class="click"><td>12-18 14:30</td><td>12-18 15:05</td><td class="down">Sell</td><td class="up">+$112.00</td><td>+2.2</td><td>New York</td><td></td></tr><tr class="click"><td>12-19 08:00</td><td>12-19 08:22</td><td class="up">Buy</td><td class="down">−$126.50</td><td>−2.5</td><td>London</td><td>late entry</td></tr></table>',
+   news:'<table><tr><th>Time (app zone)</th><th>Ccy</th><th>Impact</th><th>Event</th><th>Forecast</th><th>Previous</th></tr><tr class="click"><td>12-18 08:30</td><td>GBP</td><td><span class="pill">medium</span></td><td>Retail Sales</td><td>0.4%</td><td>0.1%</td></tr><tr class="click"><td>12-18 13:30</td><td>USD</td><td><span class="pill" style="color:var(--down)">high</span></td><td>Non-Farm Payrolls</td><td>180K</td><td>227K</td></tr><tr class="click"><td>12-18 15:00</td><td>USD</td><td><span class="pill">medium</span></td><td>ISM Services</td><td>53.1</td><td>52.6</td></tr></table>',
+   ses:'<table><tr><th>Session</th><th>From</th><th>State</th><th>Trades</th><th></th></tr><tr class="click"><td>2026-12-18 EURUSD</td><td>12-18 00:00</td><td><span class="pill">active</span></td><td>3</td><td>End · Discard</td></tr></table>',
+   sta:'<table><tr><th>Win rate</th><th>Avg R</th><th>Expectancy</th><th>Profit factor</th><th>Max drawdown</th><th>Best session</th></tr><tr><td>33%</td><td>−0.6</td><td>−0.4R</td><td>0.61</td><td>$176.50</td><td>New York</td></tr></table>',
+   exp:'<div style="padding:14px;color:var(--dim)">No runs recorded yet. <button class="btn outline">Start a backtest run</button></div>'};
+  var tbl=$('tbl');function show(k){tbl.innerHTML=T[k]}show('pos');
+  tbl.addEventListener('click',function(ev){var t=ev.target.closest('.cell-edit');if(t){ev.stopPropagation();pop(ev,'<b>Edit position · '+t.dataset.e+'</b><input value="'+t.dataset.v+'" style="height:26px;border-radius:8px;border:1px solid var(--accent);background:var(--bg);padding:0 8px;color:var(--fg)"><div class="seg"><button class="btn outline">Cancel</button><button class="btn primary" style="background:var(--accent);color:#04241b;justify-content:center">Save</button></div>')}});
+  [].forEach.call(document.querySelectorAll('[data-t]'),function(b){b.onclick=function(){[].forEach.call(document.querySelectorAll('[data-t]'),function(x){x.classList.remove('on')});b.classList.add('on');show(b.dataset.t)}});
+  [].forEach.call(document.querySelectorAll('[data-sec]'),function(h){h.onclick=function(){var q=h.parentNode;q.classList.toggle('closed');h.lastChild.textContent=q.classList.contains('closed')?'▸':'▾'}});
+  var M=['menuMode','menuAcct','menuSel','menuCfg','menuNew','menuPan'];
+  function closeAll(e){M.forEach(function(x){if(x!==e)$(x).hidden=true});var o=app.querySelector('.pop');if(o)o.remove()}
+  function tog(b,id){b.onclick=function(e){e.stopPropagation();var m=$(id),was=m.hidden;closeAll();m.hidden=!was}}
+  tog($('modeBtn'),'menuMode');tog($('acctBtn'),'menuAcct');tog($('acctSel'),'menuSel');tog($('cfgBtn'),'menuCfg');
+  $('optNews').onclick=function(e){e.stopPropagation();$('nv').textContent=$('nv').textContent==='on'?'off':'on';drawNews()};
+  document.addEventListener('click',function(){closeAll()});
+  // search
+  function openS(id){return function(e){e.stopPropagation();closeAll();$(id).hidden=false;$(id).querySelector('input').focus()}}
+  $('symBtn').onclick=openS('ov2');$('srch').onclick=openS('ov');['ov','ov2'].forEach(function(id){$(id).onclick=function(e){if(e.target===$(id))$(id).hidden=true}});
+  // sidebar panels dropdown
+  var PAN=[['sec-order','Trade ticket',1],['sec-alerts','Alerts',0],['sec-notes','Notes',1],['sec-watch','Watchlist',0],['sec-cal','Economic calendar',0]];
+  var mp=$('menuPan');
+  function buildPan(){mp.innerHTML='<div style="color:var(--dim)">Sidebar panels</div>';PAN.forEach(function(x){var d=document.createElement('div');d.innerHTML='<span>'+x[1]+'</span><small>'+(x[2]?'✓':'')+'</small>';d.onclick=function(e){e.stopPropagation();x[2]=x[2]?0:1;$(x[0]).hidden=!x[2];buildPan()};mp.appendChild(d)});var h=document.createElement('div');h.style.cssText='border-top:1px solid var(--line);margin-top:4px';h.innerHTML='<span>Hide sidebar</span><small>drag edge</small>';h.onclick=function(e){e.stopPropagation();setSide(0);mp.hidden=true};mp.appendChild(h)}
+  buildPan();
+  $('bellBtn').onclick=function(e){e.stopPropagation();closeAll();PAN[1][2]=1;$('sec-alerts').hidden=false;buildPan();if(app.style.getPropertyValue('--side-w')==='0px')setSide(248);$('sec-alerts').scrollIntoView({block:'nearest'})};
+  $('otype').onclick=function(e){var b=e.target.closest('button');if(!b)return;[].forEach.call($('otype').children,function(x){x.classList.toggle('on',x===b)});var t=b.textContent;$('pricef').hidden=t==='Market';$('trigl').hidden=t!=='Stop-limit'};
+  $('newTab').onclick=function(e){e.stopPropagation();var m=$('menuNew'),w=m.hidden;closeAll();m.hidden=!w};
+  // partial close popover
+  $('tbl').addEventListener('click',function(ev){if(ev.target.id==='partBtn'){ev.stopPropagation();pop(ev,'<b>Partial close · 1.14 lots</b><div class="row2"><button class="btn outline" data-p="25">25%</button><button class="btn outline" data-p="50">50%</button><button class="btn outline" data-p="75">75%</button><button class="btn outline" data-p="custom">Custom</button></div><label>Percent<input id="pp" value="40" style="width:100%"></label><input type="range" min="1" max="99" value="40" style="width:100%"><label>Lots to close<input value="0.46"></label><button class="btn primary" style="background:var(--accent);color:#04241b;justify-content:center">Close 40%</button>')}});
+  // random day
+  $('rndBtn').onclick=function(e){e.stopPropagation();pop(e,'<b>Random day picked</b><span style="color:var(--dim)">2026-11-04 · start 08:00 London</span>')};
+  $('rndCfg').onclick=function(e){e.stopPropagation();pop(e,'<b>Random day settings</b><label>Start at<select><option>Session open: London</option><option>Session open: New York</option><option>Session open: Frankfurt</option><option>Session open: NYSE</option><option>Custom hour</option></select></label><label>Custom hour (app zone)<input value="08:00"></label><label>Range<select><option>Last 3 months</option><option>Last year</option><option>All loaded history</option></select></label><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" checked style="height:auto"> Weekdays only</label><label style="display:flex;gap:8px;align-items:center"><input type="checkbox" style="height:auto"> Skip days with high-impact news</label>')};
+  document.addEventListener('keydown',function(e){if(e.key==='Escape'){$('ov').hidden=true;$('ov2').hidden=true}});
+  // pinning
+  var pr=true,pp=true;
+  $('pinRail').onclick=function(){pr=!pr;$('rail').classList.toggle('float',!pr);$('pinRail').classList.toggle('on',!pr);$('pinRail').title=pr?'Unpin: make it a floating island':'Pin: dock to the left edge'};
+  $('pinRep').onclick=function(){pp=!pp;$('replay').classList.toggle('float',!pp);$('stage').classList.toggle('floatrep',!pp);$('chart').style.height=pp?'':'100%';$('pinRep').classList.toggle('on',!pp);$('pinRep').title=pp?'Unpin: make it a floating island':'Pin: dock under the chart'};
+  // resizing
+  var root=app.querySelector('.body');
+  function setSide(w){w=w<70?0:Math.max(200,Math.min(460,w));app.style.setProperty('--side-w',w+'px');$('sideBtn').classList.toggle('on',w>0)}
+  function setBot(h){h=h<60?0:Math.max(110,Math.min(380,h));app.style.setProperty('--bot-h',h+'px')}
+  function drag(h,fn){h.onmousedown=function(e){e.preventDefault();var mv=function(ev){fn(ev)},up=function(){document.removeEventListener('mousemove',mv);document.removeEventListener('mouseup',up);document.body.style.cursor=''};document.body.style.cursor=getComputedStyle(h).cursor;document.addEventListener('mousemove',mv);document.addEventListener('mouseup',up)};h.ondblclick=function(){fn(null)}}
+  drag($('rsv'),function(ev){var b=app.getBoundingClientRect();if(ev===null){setSide(app.style.getPropertyValue('--side-w')==='0px'?248:0);return}setSide(b.right-ev.clientX)});
+  drag($('rsh'),function(ev){var b=app.getBoundingClientRect();if(ev===null){setBot(app.style.getPropertyValue('--bot-h')==='0px'?190:0);return}setBot(b.bottom-ev.clientY)});
+  $('sideBtn').onclick=function(e){e.stopPropagation();var m=$('menuPan'),w=m.hidden;closeAll();m.hidden=!w;if(app.style.getPropertyValue('--side-w')==='0px')setSide(248)};
+})();
+</script>

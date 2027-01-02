@@ -4167,3 +4167,54 @@ a workspace dropdown, a panels menu, an account menu, a search launcher. Each st
   paper trade by hand → move the cursor until it hits SL or TP → the trade is in the account's history with the result in R →
   clicking it opens it on the chart. This scenario is a gate (`e2e`). Reviewer required. —
   `fix(ui): lab works from the first click`
+
+## 81. Lab screen as in the approved mockup (owner's feedback, 2027-01-02)
+
+The owner approved a clickable mockup: `docs/design/lab-mockup.html` plus `docs/design/img/lab-mockup-*.png`; the spec is
+`docs/design/SHELL.md` section 9 (read both before starting, the images are there for you to look at). The rule for the
+whole section: **everything in the mockup must work in the app**, not only be drawn; each step has an e2e scenario that
+clicks the real controls. Our tokens for colours, radii and outlines, never the mockup's CSS. Each step greps current `main`
+first and does only what is missing; what already works is not rewritten. Blocks of at most two steps, fast mode from
+`docs/PIPELINE.md` (area tests per step, full gate once per block). Reviewer only where a step says so. Screenshots at
+1360×760 and 1920×1080 named in the report.
+
+- [ ] **81.1** Frame and resizing. Row 1 and row 2 as in 9.1 (mode dropdown first, "+" opens the layout choice, symbol
+  button, bell in row 2, **Sidebar ▾** panels dropdown); pinned and floating drawing rail and replay bar (9.2); one right
+  sidebar with the configurable panels and the lab account dropdown, no table inside (9.3); resize cursors and drag on the
+  sidebar and bottom-panel edges, collapse to zero, double click, sizes remembered (9.4). The Lab's second sidebar column
+  is deleted with everything that becomes unused. e2e: unpin the rail and the replay bar and reload (still unpinned); toggle
+  a panel in the dropdown and it appears and disappears; drag the edge to collapse and reopen; "+" lets you pick a layout
+  and opens a tab with it. — `refactor(ui): lab frame, pins, panels dropdown, resizable edges`
+- [ ] **81.2** Replay bar and first view. Split **Random day** button with settings (9.7) working on the stored history
+  (the random pick is seeded in tests); replay starts with at least 300 bars left of the cursor at the normal bar width and
+  says when the provider has fewer; the cursor, the session jump and the date field agree with each other. e2e: set "start at
+  London open, weekdays only", press Random day twice, the cursor lands on a weekday at 08:00 Europe/London (winter and
+  summer day), at least 300 bars are visible; a start at a date with too little history says how many bars there are. —
+  `feat(ui): random day and a real first view for replay`
+
+- [ ] **81.3** Order ticket. Market, Limit, Stop, Stop-limit for lab (paper) accounts, with the pre-trade block (9.5); the
+  numbers equal the filled result. Pending orders fill and cancel in replay by the same rules as 56.6. e2e: a limit order in
+  replay fills when the price touches it; the pre-trade block's loss at stop and profit at target equal the closed trade's
+  money result; the position tool and the ticket show the same numbers. Reviewer (money logic, read-only, not the author). —
+  `feat(ui): lab order types and pre-trade numbers`
+- [ ] **81.4** Bottom panel. The tab set and the summary line (9.6); **Close all** and **Partial ▾** (free percent, presets,
+  slider, lots in sync; the paper engine closes the chosen share and the rest stays open with its SL and TP); SL and TP cells
+  editable with hover highlight and a click that edits exactly that value (move SL, then TP, both survive); Orders rows
+  cancel and edit. Reviewer (money logic). e2e: open 1.00 lot, partial close 37 %, the position is 0.63 lot, the history row
+  has 0.37 lot with its result in R, SL edited then TP edited and both are kept, Close all empties the table. —
+  `feat(ui): lab positions with partial close and editable SL and TP`
+
+- [ ] **81.5** News. The News tab and the chart marks (9.8) from the stored calendar, the chart setting "Show news on chart",
+  replay only shows events up to the cursor; "skip days with high-impact news" in the random day settings uses the same
+  data and is disabled with a note when the day has no calendar data. e2e: with fixture calendar rows, the News tab lists
+  them in the app zone, the setting toggles the marks, a click on a mark opens its card, in replay a later event is hidden
+  until the cursor passes it. — `feat(ui): news tab and chart marks in the lab`
+- [ ] **81.6** Two searches (9.9). The launcher as one input over everything (charts, panels, windows, settings, Lab
+  commands) and the symbol search as in section 6; the symbol button opens the symbol search, Ctrl+K and the row 1 button
+  open the launcher. e2e: Ctrl+K, type "alerts", Enter: the sidebar shows Alerts; type "random", Enter: a random day starts;
+  click the symbol, choose GBPUSD in the list, the chart switches; Esc closes both. Our tokens only. — `feat(ui): launcher
+  and symbol search`
+
+- [ ] **81.7** Colour calm. Panels, rails, bars and the chart read as one surface: the panel tokens differ from the chart
+  background only slightly, outlines are thin and quiet (central tokens only, `check:tokens` green). The planner compares
+  the screenshots with `lab-mockup-docked.png`. — `style(ui): quieter panel tones`
