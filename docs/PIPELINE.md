@@ -168,3 +168,32 @@ addresses), the box's user name or the way it logs in, broker or prop account nu
 person, ids of accounts or applications of a provider. Use placeholders (`<box>`, `<account-login>`, `$OCD_HOST`) in
 documents, examples, fixtures and diagnostics; real values live in `deploy/.env*` (never committed) and in the secrets
 store. A diagnostics report names the box as "the box". The check of 68.1 enforces this.
+
+## Fast mode (owner's decision, 2027-01-02)
+
+Measured on block 80: about 6.4 h of code and tests, then about 3 h of full gate, e2e, two reviews and the report, then CI and
+the deploy ritual. The ritual is cut to what protects money, security and data. These rules replace the earlier ones where
+they differ.
+
+1. **Gate.** Per step run only the tests of the changed area (`vitest related`, `cargo test -p <crate> <filter>`, the e2e
+   scenarios of the step). The **full gate** (fmt, clippy `-D warnings`, `cargo test --workspace`, typecheck, lint, `npm test`,
+   build, `check:size`, `check:shrink`, the whole `e2e:ocd`) runs **once per block, before the push**.
+2. **Reviewer (independent, read-only).** Only for steps that touch money (orders, positions, idempotency, accounts), security
+   (auth, PIN, tokens, secrets, the agent gate) or **migrations**. Never for UI or layout steps: the planner checks those from
+   the screenshots the e2e saves. **One review round**: findings that are not data loss, money or security go to
+   `docs/BACKLOG.md`, not into a "hardening" commit.
+3. **Red test first in its own commit** only for money and security steps. UI and other steps commit the test together with the
+   change.
+4. **Report, short form.** A table: step, commits, lines before/after (same counting method every time, named in the report),
+   gate (area tests per step, full gate once), CI on the pushed commit, screenshots saved (UI steps), anything left. No
+   "what I searched" section unless it changed the plan.
+5. **Do not wait for CI.** Push and continue with the next step; read the CI result when the block ends, and fix a red CI before
+   starting a new block.
+6. **Deploy is one command.** `deploy/deploy.sh` does, in order: a backup only when a migration is pending, the rollback tag,
+   `ocd migrate-check`, the roll-out, the health check, the smoke run on a temporary user (removed after), and prints ten lines:
+   commit deployed, image digest, schema version, backup path or "none", health, smoke result, rollback tag. Make the script do
+   the whole ritual (fix its memory limit so the backup runs inside the container); the agent runs it and pastes those lines.
+   **Deploy only when the planner says so**, not at the end of every block.
+7. **Block size.** At most two steps per block unless the steps are independent and small; a block that is not done in about
+   three hours is stopped and reported as it is.
+8. The rules about secrets, live accounts, history of `main`, the agent gate and untrusted text are unchanged.
