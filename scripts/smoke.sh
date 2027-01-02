@@ -8,6 +8,8 @@
 #   SMOKE_INSECURE=1     accept the self-signed certificate (the LAN default)
 #   SMOKE_SKIP_LOCKOUT=1 skip the five-failure check when re-running inside the
 #                        60 s window it leaves behind on this IP
+#   SMOKE_USER=<name>    log in as that user instead of the owner (deploy.sh
+#                        uses a temporary user and removes it afterwards)
 set -uo pipefail
 
 BASE=${1:-}
@@ -84,7 +86,7 @@ COOKIE=""
 if [[ -z $PASSWORD ]]; then
   ok "login skipped: open network, no password given"
 else
-  LOGIN_JSON=$(printf '%s' "$PASSWORD" | node -e 'let body="";process.stdin.on("data",(chunk)=>(body+=chunk)).on("end",()=>process.stdout.write(JSON.stringify({ password: body })))')
+  LOGIN_JSON=$(printf '%s' "$PASSWORD" | SMOKE_USER="${SMOKE_USER:-}" node -e 'let body="";process.stdin.on("data",(chunk)=>(body+=chunk)).on("end",()=>{const request={password:body};if(process.env.SMOKE_USER)request.name=process.env.SMOKE_USER;process.stdout.write(JSON.stringify(request))})')
   printf '%s' "$LOGIN_JSON" > "$TMP/login-body.json"
   code=$("${CURL[@]}" -o "$TMP/login.json" -w '%{http_code}' -c "$JAR" \
     -H 'content-type: application/json' --data-binary @"$TMP/login-body.json" "$BASE/api/login")

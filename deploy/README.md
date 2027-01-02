@@ -24,20 +24,37 @@ Ports `3001` (HTTP) and `3443` (HTTPS) must be free. The first run also needs
 ~/opencharts/deploy/deploy.sh
 ```
 
-Fetches `origin/main` and `origin/deploy`, mirrors both into `~/opencharts` and
-`~/opencharts-site` with `reset --hard` (CI force-pushes `deploy` and upstream
-merges rewrite history), pulls both images and re-creates the compose project:
+That one command does the whole ritual, in order:
+
+1. Fetches `origin/main` and `origin/deploy`, mirrors both into `~/opencharts`
+   and `~/opencharts-site` with `reset --hard` (CI force-pushes `deploy` and
+   upstream merges rewrite history), and pulls both images.
+2. Reads the live database's schema version with `ocd schema-status`. When an
+   embedded migration is pending it takes `ocd backup create --json` first;
+   otherwise the backup path is `none`.
+3. Tags the previously running API image as
+   `ghcr.io/blackcityskyline/ocd:rollback` for rollback.
+4. Runs `ocd migrate-check` on a temporary copy of the newest backup snapshot
+   (fresh when a migration is pending; skipped only when no snapshot exists
+   and nothing is pending). The check migrates the copy and compares row
+   counts of `trades`, `trade_fills`, `trade_tags`, `notes`, `attachments` and
+   `links` before and after; a mismatch or a failed check stops the deploy
+   before the live database changes.
+5. Rolls out with `docker compose up -d`, restarts `web` so an nginx config
+   change takes effect, and waits for `/api/health`.
+6. Creates a temporary non-owner user, runs `scripts/smoke.sh` against
+   `https://127.0.0.1:3443` as that user, and removes the user afterwards
+   (even when smoke fails).
+7. Prints ten summary lines: commit deployed, image and digest, schema
+   version, backup path (or `none`), health, smoke result, rollback tag and
+   both site URLs.
+
 `opencharts-web` (`nginx:1.27-alpine`) serves the static files and proxies
 `/api/`, `/ws` and `/mcp` to `opencharts-api`
 (`ghcr.io/blackcityskyline/ocd:latest`, built by `server-image.yml`). The API
-keeps its SQLite data and master key in the `ocd-data` volume. Static files are
-mounted read-only.
-
-Before `docker compose up -d`, the script runs `ocd migrate-check` in the pulled
-API image on a temporary copy of the newest `/data/backups/*` snapshot. The
-check migrates the copy and compares row counts of `trades`, `trade_fills`,
-`trade_tags`, `notes`, `attachments` and `links` before and after; a mismatch
-or a missing backup snapshot stops the deploy before the live database changes.
+keeps its SQLite data and master key in the `ocd-data` volume and has a
+`256m` memory limit so in-container backups do not hit the old `96m` ceiling.
+Static files are mounted read-only.
 
 The same files are served on `http://<ip>:3001` and `https://<ip>:3443`. Use the
 HTTPS URL for the clipboard: Copy image only works in a secure context. The

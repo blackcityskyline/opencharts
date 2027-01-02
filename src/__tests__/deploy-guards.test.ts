@@ -8,7 +8,7 @@ import { spawn } from "node:child_process";
 // @ts-expect-error node builtins are untyped in the app tsconfig
 import { createHash } from "node:crypto";
 // @ts-expect-error node builtins are untyped in the app tsconfig
-import { chmodSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 // @ts-expect-error node builtins are untyped in the app tsconfig
 import { tmpdir } from "node:os";
 // @ts-expect-error node builtins are untyped in the app tsconfig
@@ -125,6 +125,14 @@ describe("deploy guards (54.1)", () => {
     expect(deployScript).toContain("--rm --no-deps --entrypoint sh api");
     expect(deployScript).toContain("exec /ocd migrate-check");
   });
+
+  it("the API memory limit leaves room for an in-container backup", () => {
+    const compose = readFileSync(join(runtime.process.cwd(), "deploy", "docker-compose.yml"), "utf8");
+    const limit = compose.match(/mem_limit:\s*(\d+)m/);
+    expect(limit, "api mem_limit in MiB").not.toBeNull();
+    expect(Number(limit![1])).toBeGreaterThanOrEqual(256);
+    expect(compose).not.toContain("mem_limit: 96m");
+  });
 });
 
 
@@ -187,7 +195,7 @@ function wsFrame(value: any): Uint8Array {
   return frame;
 }
 
-async function runSmoke(input: any): Promise<{ code: number | null; stdout: string; stderr: string }> {
+async function runSmoke(input: any, options: { password?: string; user?: string } = {}): Promise<{ code: number | null; stdout: string; stderr: string }> {
   const sockets: any[] = [];
   const values = new Map<string, string>();
   const json = (res: any, value: any, status = 200) => {
@@ -199,6 +207,21 @@ async function runSmoke(input: any): Promise<{ code: number | null; stdout: stri
     if (req.method === "HEAD" && url.pathname === "/") {
       res.writeHead(301, { location: "https://example.test/" });
       res.end();
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/api/login") {
+      let body = "";
+      req.on("data", (chunk: any) => {
+        body += chunk;
+      });
+      req.on("end", () => {
+        input.loginBody = JSON.parse(body);
+        res.writeHead(200, {
+          "content-type": "application/json",
+          "set-cookie": "ocd_session=test; Path=/; HttpOnly; SameSite=Lax",
+        });
+        res.end(JSON.stringify({ ok: true, user_id: 2 }));
+      });
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/health") {
@@ -323,9 +346,15 @@ async function runSmoke(input: any): Promise<{ code: number | null; stdout: stri
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
   const port = server.address().port;
   const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
-    const child = spawn("bash", [join(runtime.process.cwd(), "scripts", "smoke.sh"), `http://127.0.0.1:${port}`], {
+    const args = [join(runtime.process.cwd(), "scripts", "smoke.sh"), `http://127.0.0.1:${port}`];
+    if (options.password !== undefined) args.push(options.password);
+    const child = spawn("bash", args, {
       cwd: runtime.process.cwd(),
-      env: { ...runtime.process.env, SMOKE_SKIP_LOCKOUT: "1" },
+      env: {
+        ...runtime.process.env,
+        SMOKE_SKIP_LOCKOUT: "1",
+        ...(options.user ? { SMOKE_USER: options.user } : {}),
+      },
     });
     let stdout = "";
     let stderr = "";
@@ -402,6 +431,156 @@ describe("smoke script against a fake server (73.14)", () => {
     );
     expect(result.code).toBe(1);
     expect(result.stdout).toMatch(/FAIL\s+tick binance:BTCUSDT: ask 100 < bid 101/);
+  }, 20_000);
+
+  it("logs in as SMOKE_USER with the password from stdin", async () => {
+    const input = scenario();
+    const result = await runSmoke(input, { password: "temp-pass", user: "smoke_test" });
+    expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(0);
+    expect(input.loginBody).toEqual({ name: "smoke_test", password: "temp-pass" });
+  }, 20_000);
+});
+
+
+async function runDeploy(extraEnv: Record<string, string> = {}): Promise<{
+  code: number | null;
+  stdout: string;
+  stderr: string;
+  log: string;
+}> {
+  const dir = mkdtempSync(join(tmpdir(), "oc-deploy-"));
+  const bin = join(dir, "bin");
+  const src = join(dir, "src");
+  const site = join(dir, "site");
+  mkdirSync(bin);
+  mkdirSync(site);
+  mkdirSync(join(src, "deploy", "certs"), { recursive: true });
+  mkdirSync(join(src, "scripts"), { recursive: true });
+  writeFileSync(join(src, "deploy", "certs", "fullchain.pem"), "cert");
+  writeFileSync(join(src, "deploy", "certs", "privkey.pem"), "key");
+  writeFileSync(join(src, "deploy", ".env.api"), "OCD_PASSWORD=test\n");
+  const log = join(dir, "log");
+  writeFileSync(log, "");
+  const put = (name: string, body: string) => {
+    const path = join(bin, name);
+    writeFileSync(path, body);
+    chmodSync(path, 0o755);
+  };
+  put(
+    "git",
+    `#!/bin/sh
+echo "git $*" >> "$HARNESS_LOG"
+case "$*" in
+  *"rev-parse --short HEAD"*) echo old1234 ;;
+  *"rev-parse HEAD"*) echo new5678 ;;
+esac
+`,
+  );
+  put("ip", "#!/bin/sh\necho '192.0.2.1 via 192.0.2.254 dev eth0 src 192.0.2.10'\n");
+  put("curl", `#!/bin/sh\necho "curl $*" >> "$HARNESS_LOG"\necho '{"ok":true,"version":"test"}'\n`);
+  put(
+    "docker",
+    `#!/bin/sh
+echo "docker $*" >> "$HARNESS_LOG"
+case "$*" in
+  *"inspect --format {{.Image}} opencharts-api"*) echo sha256:oldimage ;;
+  *"image inspect"*) echo 'ghcr.io/blackcityskyline/ocd@sha256:newdigest' ;;
+  *"schema-status"*)
+    case "$*" in
+      *"exec -T api"*) echo "schema-status: exists=yes current=62 head=62 pending=no" ;;
+      *) echo "schema-status: exists=yes current=61 head=62 pending=\${FAKE_PENDING:-no}" ;;
+    esac ;;
+  *"backup create --json"*) echo '{"dir":"/data/backups/2027-01-02T10-00-00Z"}' ;;
+  *"migrate-check"*) echo "migration-check: ok trades=1" ;;
+  *"test -n"*) exit \${FAKE_HAS_BACKUP:-0} ;;
+  *"user-create"*) cat >/dev/null; echo "user-create: ok" ;;
+  *"user-delete"*) echo "user-delete: ok" ;;
+esac
+`,
+  );
+  const smokeStub = join(src, "scripts", "smoke.sh");
+  writeFileSync(
+    smokeStub,
+    `#!/bin/sh\necho "smoke user=$SMOKE_USER" >> "$HARNESS_LOG"\nexit \${FAKE_SMOKE_CODE:-0}\n`,
+  );
+  chmodSync(smokeStub, 0o755);
+  const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+    const child = spawn("bash", [join(runtime.process.cwd(), "deploy", "deploy.sh")], {
+      cwd: runtime.process.cwd(),
+      env: {
+        ...runtime.process.env,
+        PATH: `${bin}:${runtime.process.env.PATH ?? ""}`,
+        SRC: src,
+        SITE: site,
+        HARNESS_LOG: log,
+        ...extraEnv,
+      },
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk: any) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk: any) => {
+      stderr += chunk;
+    });
+    child.on("close", (code: number | null) => resolve({ code, stdout, stderr }));
+  });
+  return { ...result, log: readFileSync(log, "utf8") };
+}
+
+describe("one-command deploy ritual", () => {
+  it("backs up only for a pending migration and runs the steps in order", async () => {
+    const result = await runDeploy({ FAKE_PENDING: "yes" });
+    expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(0);
+    const order = [
+      "compose pull",
+      "schema-status",
+      "backup create --json",
+      "tag ",
+      "migrate-check",
+      "compose up -d",
+      "restart web",
+      "curl -fsSk",
+      "user-create",
+      "smoke user=",
+      "user-delete",
+    ];
+    let at = -1;
+    for (const step of order) {
+      const next = result.log.indexOf(step, at + 1);
+      expect(next, `missing or out-of-order step: ${step}\n${result.log}`).toBeGreaterThan(at);
+      at = next;
+    }
+    expect(result.stdout).toContain("backup path: /data/backups/2027-01-02T10-00-00Z");
+    expect(result.stdout).toContain("image digest: sha256:newdigest");
+    expect(result.stdout).toContain("schema version: 62");
+    expect(result.stdout).toContain("health: ok");
+    expect(result.stdout).toContain("smoke: ok (temporary user removed)");
+    expect(result.stdout).toMatch(/rollback tag: .*commit old1234/);
+    const summary = result.stdout
+      .trim()
+      .split("\n")
+      .filter((line) => /^(commit deployed|image:|image digest|schema version|backup path|health|smoke|rollback tag|deployed:)/.test(line));
+    expect(summary).toHaveLength(10);
+  }, 20_000);
+
+  it("skips backup and migration check when nothing is pending and no snapshot exists", async () => {
+    const result = await runDeploy({ FAKE_PENDING: "no", FAKE_HAS_BACKUP: "1" });
+    expect(result.code, `${result.stdout}\n${result.stderr}`).toBe(0);
+    expect(result.log).not.toContain("backup create");
+    expect(result.log).not.toContain("migrate-check");
+    expect(result.stdout).toContain("migration-check: skipped");
+    expect(result.stdout).toContain("backup path: none");
+  }, 20_000);
+
+  it("removes the temporary smoke user even when smoke fails", async () => {
+    const result = await runDeploy({ FAKE_PENDING: "no", FAKE_HAS_BACKUP: "0", FAKE_SMOKE_CODE: "1" });
+    expect(result.code).toBe(1);
+    expect(result.stdout).toContain("smoke: failed (temporary user removed)");
+    expect(result.log).toContain("user-create");
+    expect(result.log).toContain("user-delete");
+    expect(result.log.indexOf("user-delete")).toBeGreaterThan(result.log.indexOf("smoke user="));
   }, 20_000);
 });
 

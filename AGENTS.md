@@ -170,6 +170,10 @@ it is a 1.6 GB AMD E1 box that also hosts Nextcloud (deliberately stopped) and A
   `server-image.yml`), internal port 8787, proxied by nginx as `/api/` and `/ws` on both
   3001 and 3443. Config in `deploy/.env.api` (git-ignored, template `.env.api.example`),
   data in the `ocd-data` volume. `deploy.sh` pulls both images.
+- The one-command deploy backs up only for a pending migration, tags the previous image
+  as `ghcr.io/blackcityskyline/ocd:rollback`, runs `ocd migrate-check`, rolls out, waits
+  for health, smokes with a temporary user it removes, and prints ten summary lines. The
+  API limit is `256m` so the in-container backup does not OOM.
 - `~/opencharts` = `main`, `~/opencharts-site` = `deploy`. `deploy.sh` mirrors both branches
   with `reset --hard`; history is rewritten by upstream merges and CI force-pushes, so pull
   would fail on any second deploy.

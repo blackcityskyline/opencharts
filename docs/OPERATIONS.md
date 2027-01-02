@@ -197,9 +197,12 @@ Run after every deploy, from any machine that can reach the host:
 SMOKE_INSECURE=1 scripts/smoke.sh https://$OCD_HOST:3443 "$OCD_PASSWORD"
 ```
 
-`SMOKE_INSECURE=1` accepts the self-signed certificate; omit it behind a real
-one. Pass the password in the environment, never as a literal that lands in a
-shell history shared with others.
+`deploy/deploy.sh` runs this automatically as a temporary non-owner user
+(`SMOKE_USER=<name>` in the script) and removes the user afterwards, pass or
+fail. For a manual run `SMOKE_USER` may name another account; unset means the
+owner. `SMOKE_INSECURE=1` accepts the self-signed certificate; omit it behind a
+real one. Pass the password in the environment, never as a literal that lands
+in a shell history shared with others.
 
 | check | what it proves |
 |---|---|
@@ -240,20 +243,24 @@ docker compose restart api
 curl -fsSk https://<host>:3443/api/health   # through nginx; self-signed cert
 ```
 
-`deploy.sh` pulls both images before `up`, so a new `ocd` build from `main`
-arrives with the next deploy. It refuses to run without `deploy/.env.api`.
+`deploy.sh` pulls both images, checks `ocd schema-status`, takes a backup only
+when a migration is pending, tags the previous image as the rollback tag, runs
+`ocd migrate-check` on a temporary copy of the newest snapshot, rolls out,
+waits for `/api/health`, runs `scripts/smoke.sh` on a temporary user it then
+removes, and prints the ten-line summary. It refuses to run without
+`deploy/.env.api`.
 
 The static site does not depend on the API: nginx resolves `api` at request
 time, so an `ocd` restart or crash makes `/api/` answer 502 while the terminal
 still loads, and a new container is picked up without restarting nginx.
 
-Before `docker compose up -d`, `deploy.sh` runs the pulled image's
-`ocd migrate-check` on a temporary copy of the newest snapshot in
-`/data/backups/`. The check migrates the copy and compares row counts of
-`trades`, `trade_fills`, `trade_tags`, `notes`, `attachments` and `links`
-before and after; any change stops the deploy before the live database is
-touched. A box without a backup snapshot refuses the deploy: run
-`ocd backup create` first.
+The `api` service has a `256m` memory limit: the old `96m` killed
+`ocd backup create` inside the container. The check migrates the copy of the
+newest snapshot in `/data/backups/` and compares row counts of `trades`,
+`trade_fills`, `trade_tags`, `notes`, `attachments` and `links` before and
+after; any change stops the deploy before the live database is touched. A
+fresh box with no snapshot and no pending migration skips the check; a pending
+migration always backs up first.
 
 ### Master key
 

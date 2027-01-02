@@ -3735,7 +3735,7 @@ and 73.6. Each step greps current `main` first and does only what is missing.
   one user's scripts never see another's symbols or settings; a restart does not repeat an alert; a token cannot arm.
   The reviewer (not the author) reads sandbox, scheduling and notifier paths. Red test first. — `feat(ocd): script alerts
   at bar close on the server`
-- [ ] **73.14** The smoke script must tell a broken deploy from a closed market and from its own stale assertions
+- [x] **73.14** The smoke script must tell a broken deploy from a closed market and from its own stale assertions
   (planner's review of the deploy of `ee59bfe`, 2026-12-27). `scripts/smoke.sh` failed three checks on a healthy
   deploy: `candles ctrader:EURUSD` wants 50 bars and got 42 in a holiday week, `tick ctrader:EURUSD` waited 15 s on a
   closed market (the oanda check already skips with "market may be closed"), and the kv fan-out check still reads
@@ -3764,7 +3764,7 @@ and 73.6. Each step greps current `main` first and does only what is missing.
   cannot write a link to an object it does not own; deleting a trade removes its links; the migration of old run trades
   is idempotent. Reviewer (not the author) reads the per-user isolation. Red test first. — `feat(ocd): links between
   runs, accounts, trades and sessions`
-- [ ] **73.16** A table-rebuild migration must be proven not to lose child rows (planner's review of 73.15, 2026-12-28).
+- [x] **73.16** A table-rebuild migration must be proven not to lose child rows (planner's review of 73.15, 2026-12-28).
   Migration `0055_trade_source_paper.sql` rebuilds `trades` (copy, `DROP TABLE trades`, rename) while `trade_fills`,
   `trade_tags`, `notes`, `attachments` and the import table of 0021 reference it with `ON DELETE CASCADE`; with foreign
   keys on, that drop would delete every child row. `db.rs::migrate` switches foreign keys off for the one write connection
@@ -3836,7 +3836,7 @@ and 73.6. Each step greps current `main` first and does only what is missing.
   cannot reach the wire from the routes. The reviewer (not the author) reads secret handling. Red test first.
   — `feat(ocd): cTrader account uses the data source credential`
 
-- [ ] **73.20** GitHub CI must be green on `main`, and a deploy must not run on a red commit (planner's review of the
+- [x] **73.20** GitHub CI must be green on `main`, and a deploy must not run on a red commit (planner's review of the
   deploy of 2026-12-30). CI has failed on every push to `main` since 73.14: `.github/workflows/ci.yml` runs Node 20 (lines
   30 and 226, and `package.json` `engines` says `>=20`) while `scripts/smoke.sh` needs a global `WebSocket`, which only
   Node 22 and newer carry (`smoke.sh:110`), so 6 of the 14 tests in `src/__tests__/deploy-guards.test.ts` (the 73.14

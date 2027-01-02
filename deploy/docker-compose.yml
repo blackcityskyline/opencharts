@@ -18,7 +18,10 @@ services:
     image: ghcr.io/blackcityskyline/ocd:latest
     container_name: opencharts-api
     restart: unless-stopped
-    mem_limit: 96m
+    # 96m OOM-killed `ocd backup create` inside the container (VACUUM INTO
+    # plus the post-copy VACUUM), and deploy.sh snapshots from this service.
+    # The box has 1.6 GB; 256m leaves room for nginx and the other services.
+    mem_limit: 256m
     env_file:
       - .env.api
     volumes:
