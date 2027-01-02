@@ -221,16 +221,21 @@ export async function start(
   speed = 1,
   symbol: string = DEFAULT_SYMBOL,
   accountId?: string,
+  cursorTimestamp?: number,
 ): Promise<{ speed: number; seed: null }> {
   if (!Number.isFinite(speed) || speed < PACE_MIN || speed > PACE_MAX) {
     throw new Error("Invalid replay speed");
   }
   const payload = await getSession(sessionDate, symbol, accountId);
   const buffer = payload.tickBuffer;
-  // Always leave at least one bar after the cursor; on a session with fewer
-  // bars than the warmup the chart would otherwise start on its last bar.
+  // A chosen cursor (a session open or random day) wins; otherwise leave at
+  // least one bar after the cursor on a session with fewer bars than the warmup.
   const first =
-    buffer.length > 0 ? (buffer[Math.max(0, Math.min(WARMUP_BARS, buffer.length - 2))]?.t ?? null) : null;
+    cursorTimestamp != null && Number.isFinite(cursorTimestamp)
+      ? cursorTimestamp
+      : buffer.length > 0
+        ? (buffer[Math.max(0, Math.min(WARMUP_BARS, buffer.length - 2))]?.t ?? null)
+        : null;
 
   session = {
     id: uid(),

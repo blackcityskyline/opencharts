@@ -99,33 +99,51 @@ describe("two-row top bar (80.1)", () => {
     expect(screen.getByTestId("topbar-row-2")).toBeTruthy();
   });
 
-  it("puts workspace, tabs, plus, search, lock, notifications and the account menu last in row 1", async () => {
+  it("puts mode, workspace, tabs, plus, search, lock and the account menu last in row 1", async () => {
     renderShell();
     const row1 = screen.getByTestId("topbar-row-1");
+    expect(within(row1).getByRole("button", { name: "Mode: Trading" })).toBeTruthy();
+    const controls = within(row1)
+      .getAllByRole("button")
+      .filter((button) => !button.closest('[role="menu"]'));
+    expect(controls[0]!.getAttribute("aria-label")).toBe("Mode: Trading");
     expect(within(row1).getByRole("button", { name: "Workspace" })).toBeTruthy();
     expect(within(row1).getByTestId("workspace-tabs")).toBeTruthy();
     expect(within(row1).getByRole("button", { name: "New tab" })).toBeTruthy();
     const search = within(row1).getByRole("button", { name: "Search" });
     expect(search.getAttribute("title")).toContain("Ctrl+K");
-    expect(within(row1).getByRole("button", { name: "Notifications" })).toBeTruthy();
+    expect(within(row1).queryByRole("button", { name: "Notifications" })).toBeNull();
     expect(await within(row1).findByRole("button", { name: /^Trading (locked|unlocked)$/ })).toBeTruthy();
     expect(within(row1).queryByRole("button", { name: "Settings" })).toBeNull();
-
-    const controls = within(row1)
-      .getAllByRole("button")
-      .filter((button) => !button.closest('[role="menu"]'));
     expect(controls[controls.length - 1]!.getAttribute("aria-label")).toBe("Account menu");
   });
 
-  it("opens search and notifications from row 1", async () => {
+  it("opens the layout choice from + and reports the picked preset", async () => {
+    const user = userEvent.setup();
+    const onNewLayoutChoice = vi.fn();
+    renderShell({}, { onNewLayoutChoice });
+    await user.click(screen.getByRole("button", { name: "New tab" }));
+    const menu = screen.getByRole("menu", { name: "New tab layout" });
+    expect(within(menu).getByRole("menuitem", { name: "Single chart" })).toBeTruthy();
+    expect(within(menu).getByRole("menuitem", { name: "Two charts side by side" })).toBeTruthy();
+    expect(within(menu).getByRole("menuitem", { name: "Two charts stacked" })).toBeTruthy();
+    expect(within(menu).getByRole("menuitem", { name: "Four charts" })).toBeTruthy();
+    expect(within(menu).getByRole("menuitem", { name: "Main + two small" })).toBeTruthy();
+    await user.click(within(menu).getByRole("menuitem", { name: "Two charts stacked" }));
+    expect(onNewLayoutChoice).toHaveBeenCalledWith("two-stacked");
+  });
+
+  it("opens search from row 1 and alerts from the row 2 bell", async () => {
     const user = userEvent.setup();
     const seen: string[] = [];
     const onOpenSearch = vi.fn(() => seen.push("search"));
     const onOpenNotifications = vi.fn();
-    renderShell({}, { onOpenSearch, onOpenNotifications });
+    renderShell({ onOpenNotifications }, { onOpenSearch });
     await user.click(screen.getByRole("button", { name: "Search" }));
     expect(onOpenSearch).toHaveBeenCalledTimes(1);
-    await user.click(screen.getByRole("button", { name: "Notifications" }));
+    await user.click(
+      within(screen.getByTestId("topbar-row-2")).getByRole("button", { name: "Alerts" }),
+    );
     expect(onOpenNotifications).toHaveBeenCalledTimes(1);
     expect(seen).toEqual(["search"]);
   });
@@ -243,12 +261,14 @@ describe("chart toolbar row 2 (80.1)", () => {
   it("renders icon-only action groups with no old long labels", () => {
     renderShell();
     const row2 = screen.getByTestId("topbar-row-2");
-    for (const name of ["Indicators", "Drawing", "Replay", "Layout and view", "Sidebar"]) {
+    for (const name of ["Indicators", "Drawing", "Replay", "Alerts", "Chart settings", "Layout and view"]) {
       const button = within(row2).getByRole("button", { name });
       expect(button.textContent?.trim() ?? "").toBe("");
       expect(button.getAttribute("title")).toBeTruthy();
       expect(button.getAttribute("aria-label")).toBe(name);
     }
+    const sidebar = within(row2).getByRole("button", { name: "Sidebar" });
+    expect(sidebar.textContent?.trim()).toBe("Sidebar");
     for (const old of ["Indicators and templates", "Drawing and layers", "Alerts and replay", "View"]) {
       expect(screen.queryByRole("button", { name: old })).toBeNull();
     }

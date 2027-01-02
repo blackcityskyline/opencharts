@@ -1,7 +1,11 @@
 import { api } from "../../services/api.ts";
 import { useTradingStore } from "../../services/store.tsx";
 import { toast } from "../../services/toast.ts";
-import { replayDateForBar } from "./replay-start.ts";
+import {
+  pickRandomDay,
+  replayDateForBar,
+  type RandomDaySettings,
+} from "./replay-start.ts";
 
 /**
  * One entry point for every replay start. A clicked or random bar chooses the
@@ -9,9 +13,22 @@ import { replayDateForBar } from "./replay-start.ts";
  * starts at the usual warmup point.
  */
 
-function begin(accountId: string, date: string): Promise<{ speed: number }> {
+function begin(
+  accountId: string,
+  date: string,
+  cursorTimestamp?: number,
+): Promise<{ speed: number }> {
   const { replaySecondsPerBar, selectedSymbol } = useTradingStore.getState();
   useTradingStore.getState().setReplaySessionDate(date);
+  if (cursorTimestamp != null && Number.isFinite(cursorTimestamp)) {
+    return api.replayStart(
+      accountId,
+      date,
+      replaySecondsPerBar,
+      selectedSymbol,
+      cursorTimestamp,
+    );
+  }
   return api.replayStart(accountId, date, replaySecondsPerBar, selectedSymbol);
 }
 
@@ -21,6 +38,54 @@ function failed(): void {
 
 export function startReplayOnDate(accountId: string, date: string): void {
   begin(accountId, date).catch(failed);
+}
+
+/** 81.2: start at a date and an exact cursor timestamp (session open/random day). */
+export async function startReplayAt(
+  accountId: string,
+  date: string,
+  cursorTimestamp?: number,
+): Promise<void> {
+  try {
+    await begin(accountId, date, cursorTimestamp);
+  } catch {
+    failed();
+    throw new Error("replay start failed");
+  }
+}
+
+/**
+ * 81.2: pick a random day in the chosen range that has stored history, then
+ * start replay at that day's session open. The random source is injectable for
+ * deterministic tests.
+ */
+export async function startRandomDayReplay(
+  accountId: string,
+  settings: RandomDaySettings,
+  bounds: { from: string; to: string },
+  random: () => number = Math.random,
+): Promise<boolean> {
+  const symbol = useTradingStore.getState().selectedSymbol;
+  let plan = pickRandomDay(settings, bounds, random);
+  for (let attempt = 0; plan && attempt < 8; attempt += 1) {
+    const dayStart = new Date(`${plan.date}T00:00:00`).getTime();
+    const dayEnd = dayStart + 86_400_000;
+    try {
+      const bars = await api.getCandles(symbol, "1m", 5, {
+        fromMs: dayStart,
+        toMs: dayEnd,
+      });
+      if (bars.length > 0) {
+        await begin(accountId, plan.date, plan.timestampMs);
+        return true;
+      }
+    } catch {
+      // A provider miss is retried on another candidate; no history is reported below.
+    }
+    plan = pickRandomDay(settings, bounds, random);
+  }
+  toast.error("Replay", "No stored history in the selected range for a random day");
+  return false;
 }
 
 export function startReplayAtBar(accountId: string, barSec: number): void {

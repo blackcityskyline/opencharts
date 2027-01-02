@@ -119,6 +119,16 @@ function localToUtc(tz: string, date: string, minutes: number): number {
   return wall - offsetSeconds(tz, first);
 }
 
+/** 81.2: a wall-clock time in `tz` as epoch milliseconds (DST-correct). */
+export function zonedWallTimeToUtcMs(
+  tz: string,
+  date: string,
+  hour: number,
+  minute: number,
+): number {
+  return localToUtc(tz, date, hour * 60 + minute) * 1000;
+}
+
 function shiftDate(date: string, days: number): string {
   return new Date((utcMidnight(date) + days * 86_400) * 1000).toISOString().slice(0, 10);
 }

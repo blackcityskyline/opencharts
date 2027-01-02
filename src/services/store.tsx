@@ -351,8 +351,6 @@ interface TradingState {
   replayFollowChart: boolean;
   /** Market simulator armed: the next chart click starts replay on that bar. */
   replayArming: boolean;
-  /** Bumped by the random-bar button; the chart picks a loaded bar and starts. */
-  replayRandomRequest: number;
 
   setActiveAccount: (id: string) => void;
   loadAccounts: () => Promise<void>;
@@ -372,7 +370,9 @@ interface TradingState {
   setReplayBarInterval: (tf: Timeframe) => void;
   setReplayBuffer: (start: number | null, end: number | null) => void;
   setReplayArming: (arming: boolean) => void;
-  requestRandomReplay: () => void;
+  /** 81.2: bars of chart history loaded to the left of the replay cursor. */
+  replayHistoryBars: number | null;
+  setReplayHistoryBars: (count: number | null) => void;
   /** Bump replay version and update replay state — call on ReplayStateChanged WS events */
   onReplayStateChanged: (
     action: string,
@@ -423,7 +423,7 @@ export const useTradingStore = create<TradingState>((set, get) => ({
   replaySessionDate: null,
   replayFollowChart: true,
   replayArming: false,
-  replayRandomRequest: 0,
+  replayHistoryBars: null,
 
   setActiveAccount: (id) => {
     safeStorage.setItem("active_account", id);
@@ -600,8 +600,7 @@ export const useTradingStore = create<TradingState>((set, get) => ({
     set({ replayBarInterval: tf, replayBarIntervalMs: replayBarIntervalMsFor(tf) });
   },
   setReplayArming: (arming) => set({ replayArming: arming }),
-  requestRandomReplay: () =>
-    set((state) => ({ replayRandomRequest: state.replayRandomRequest + 1 })),
+  setReplayHistoryBars: (count) => set({ replayHistoryBars: count }),
 
   onReplayStateChanged: (action, opts) => {
     set((state) => nextReplayState(state, action, opts));
@@ -628,6 +627,7 @@ function nextReplayState(
     | "replayCursorTimestamp"
     | "replaySessionDate"
     | "replayArming"
+    | "replayHistoryBars"
     | "replayBufferStart"
     | "replayBufferEnd"
   >,
@@ -648,6 +648,7 @@ function nextReplayState(
     replayBufferEnd: isStopped ? null : state.replayBufferEnd,
     // A start consumes the pick; a stop cannot leave the chart armed.
     replayArming: isStopped || action === "started" ? false : state.replayArming,
+    replayHistoryBars: isStopped ? null : state.replayHistoryBars,
     liveCandleUpdates: {},
   };
 }

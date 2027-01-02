@@ -115,6 +115,10 @@ async function switchMode(page: Page, label: "Trading" | "Lab" | "Journal"): Pro
     .click();
 }
 
+async function labTab(page: Page, name: string): Promise<void> {
+  await page.getByTestId("lab-bottom-panel").getByRole("tab", { name, exact: true }).click();
+}
+
 async function selectInstrument(page: Page, symbol: string): Promise<void> {
   await page
     .getByTestId("topbar-row-2")
@@ -748,7 +752,9 @@ test("the design language comes from central tokens and saves screenshots", asyn
 
     await switchMode(page, "Lab");
     await expect(
-      page.getByRole("button", { name: "New lab account" }).or(page.getByLabel("Lab account selector")),
+      page
+        .getByRole("button", { name: "New lab account", exact: true })
+        .or(page.getByLabel("Lab account selector")),
     ).toBeVisible({ timeout: 60_000 });
     await page.screenshot({
       path: `docs/diagnostics/img/80.4-lab-${width}x${height}.png`,
@@ -899,6 +905,10 @@ test("workspace tabs rename, reorder, restore and keep Lab separate", async ({ p
   await expect(labTabs.getByRole("tab")).toHaveCount(1);
   await expect(labTabs.getByRole("tab", { name: "Scalp", exact: true })).toHaveCount(0);
   await page.getByTestId("topbar-row-1").getByRole("button", { name: "New tab" }).click();
+  await page
+    .getByRole("menu", { name: "New tab layout" })
+    .getByRole("menuitem", { name: "Single chart" })
+    .click();
   await expect(labTabs.getByRole("tab")).toHaveCount(2);
 
   await switchMode(page, "Trading");
@@ -1144,6 +1154,7 @@ test("80.5 lab works from the first click (gate)", async ({ page }) => {
   const useAsTrade = page.getByRole("button", { name: "Use as trade" });
   await expect(useAsTrade).toBeVisible({ timeout: 30_000 });
   await useAsTrade.click();
+  await labTab(page, "Orders");
   await expect(
     page.getByRole("table", { name: "Orders" }).getByText("EURUSD"),
   ).toBeVisible({ timeout: 30_000 });
@@ -1161,6 +1172,7 @@ test("80.5 lab works from the first click (gate)", async ({ page }) => {
     input.dispatchEvent(new Event("change", { bubbles: true }));
   });
 
+  await labTab(page, "History");
   const history = page.getByRole("table", { name: "Lab history" });
   const row = history.locator("tbody tr").filter({ hasText: "EURUSD" }).first();
   await expect(row).toBeVisible({ timeout: 60_000 });
@@ -1204,9 +1216,11 @@ test("the Lab workspace has its own accounts, order flow and history", async ({ 
   await expect(ticket).toBeVisible({ timeout: 30_000 });
   await ticket.getByLabel("Lab order lots").fill("0.1");
   await ticket.getByRole("button", { name: "Place lab order" }).click();
+  await labTab(page, "History");
   await expect(page.getByRole("table", { name: "Lab history" }).getByText("GBPUSD")).toBeVisible({
     timeout: 30_000,
   });
+  await labTab(page, "Positions");
   await expect(page.getByRole("table", { name: "Open positions" }).getByText("GBPUSD")).toBeVisible({
     timeout: 30_000,
   });
@@ -1255,11 +1269,13 @@ test("a replay session records paper trades, keeps them on exit and discards the
   const ticket = page.getByRole("form", { name: "Lab order ticket" });
   await ticket.getByLabel("Lab order lots").fill("0.1");
   await ticket.getByRole("button", { name: "Place lab order" }).click();
+  await labTab(page, "History");
   const history = page.getByRole("table", { name: "Lab history" });
   await expect(history.getByText("EURUSD")).toBeVisible({ timeout: 30_000 });
   // Replay time is the replayed bar's time, not today's wall clock.
   await expect(history).toContainText(/2026-01-0[12] \d\d:\d\d/);
 
+  await labTab(page, "Sessions");
   const sessions = page.getByRole("region", { name: "Replay sessions" });
   await expect(sessions.getByText("2026-01-02")).toBeVisible({ timeout: 30_000 });
   await replay.getByLabel("Exit replay").click();
@@ -1267,15 +1283,19 @@ test("a replay session records paper trades, keeps them on exit and discards the
 
   await page.reload();
   await expect(page.locator("body")).toContainText("Lab", { timeout: 60_000 });
+  await labTab(page, "History");
   await expect(page.getByRole("table", { name: "Lab history" }).getByText("EURUSD")).toBeVisible({
     timeout: 60_000,
   });
 
+  await labTab(page, "Sessions");
   page.once("dialog", (dialog) => void dialog.accept());
   await page.getByRole("button", { name: "Discard session" }).click();
+  await labTab(page, "History");
   await expect(page.getByRole("table", { name: "Lab history" }).getByText("EURUSD")).toHaveCount(0, {
     timeout: 30_000,
   });
+  await labTab(page, "Sessions");
   await expect(page.getByRole("region", { name: "Replay sessions" })).toHaveCount(0);
 });
 
@@ -1295,12 +1315,14 @@ test("a lab account screen keeps notes, tags and opens a trade on the chart", as
   await page.getByLabel("New account note").fill("looked at the London open");
   await page.getByRole("button", { name: "Add note" }).click();
   await expect(page.getByText("looked at the London open")).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByText("P&L")).toBeVisible();
+  await expect(page.getByText("P&L").first()).toBeVisible();
+  await labTab(page, "Statistics");
   await expect(page.getByText("Profit factor")).toBeVisible();
   await expect(page.getByText("Max DD")).toBeVisible();
 
   await ticket.getByLabel("Lab order lots").fill("0.1");
   await ticket.getByRole("button", { name: "Place lab order" }).click();
+  await labTab(page, "History");
   const history = page.getByRole("table", { name: "Lab history" });
   await expect(history.getByText("EURUSD")).toBeVisible({ timeout: 30_000 });
   await history.getByText("EURUSD").click();
@@ -1313,6 +1335,7 @@ test("a lab account screen keeps notes, tags and opens a trade on the chart", as
   await expect(page.getByLabel("Lab account selector")).toHaveValue(labId);
   await expect(page.getByText("looked at the London open")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole("button", { name: "Remove tag swing" })).toBeVisible();
+  await labTab(page, "History");
   await expect(page.getByRole("table", { name: "Lab history" }).getByText("EURUSD")).toBeVisible();
 });
 
@@ -1357,6 +1380,7 @@ test("the lab position tool opens a paper trade and stays off a broker account",
       }),
     );
   });
+  await labTab(page, "Orders");
   const orders = page.getByRole("table", { name: "Orders" });
   await expect(orders.getByText("EURUSD")).toBeVisible({ timeout: 30_000 });
   await expect(orders.getByText("limit")).toBeVisible();
@@ -1369,6 +1393,7 @@ test("the lab position tool opens a paper trade and stays off a broker account",
       }),
     );
   });
+  await labTab(page, "Positions");
   const positions = page.getByRole("table", { name: "Open positions" });
   await expect(positions.getByText("EURUSD")).toBeVisible({ timeout: 30_000 });
 
@@ -1379,6 +1404,212 @@ test("the lab position tool opens a paper trade and stays off a broker account",
     return (await response.json()) as { total: number };
   }, brokerId);
   expect(brokerTrades.total).toBe(0);
+});
+
+test("81.1 lab frame, pins, panels dropdown, resizable edges and layout choice", async ({ page }) => {
+  test.setTimeout(360_000);
+  await login(page);
+  const labId = await createPaperAccount(page, `E2E frame lab ${RUN}`);
+  await openLabAccount(page, labId);
+
+  const sidebar = page.getByTestId("lab-sidebar");
+  await expect(sidebar).toBeVisible();
+  expect(await sidebar.locator("table").count()).toBe(0);
+  for (const [width, height] of [
+    [1360, 760],
+    [1920, 1080],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    const ratio = await page.evaluate(() => {
+      const surface = document.querySelector("[data-chart-surface]")?.getBoundingClientRect();
+      return surface ? surface.width / window.innerWidth : 0;
+    });
+    expect(ratio, `${width}: Lab chart keeps the stage`).toBeGreaterThanOrEqual(0.66);
+    await page.screenshot({
+      path: `docs/diagnostics/img/81.1-lab-${width}x${height}.png`,
+      fullPage: false,
+    });
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  // Pins survive a reload.
+  await page.getByRole("button", { name: "Unpin drawing rail" }).click();
+  await expect(page.getByRole("button", { name: "Pin drawing rail" })).toBeVisible();
+  await page.getByRole("button", { name: "Unpin replay bar" }).click();
+  await expect(page.getByRole("button", { name: "Pin replay bar" })).toBeVisible();
+  await page.reload();
+  await expect(page.getByTestId("workspace-lab")).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByRole("button", { name: "Pin drawing rail" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Pin replay bar" })).toBeVisible();
+
+  // A panel toggles from the Sidebar menu and disappears again.
+  const row2 = page.getByTestId("topbar-row-2");
+  await row2.getByRole("button", { name: "Sidebar" }).click();
+  const menu = page.getByRole("menu", { name: "Sidebar" });
+  const watch = menu.getByRole("menuitemcheckbox", { name: "Watchlist" });
+  await expect(watch).toHaveAttribute("aria-checked", "false");
+  await watch.click();
+  await expect(page.locator('[data-lab-panel="watchlist"]')).toBeVisible();
+  await watch.click();
+  await expect(page.locator('[data-lab-panel="watchlist"]')).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  // Drag the sidebar edge to zero, double click to reopen.
+  const sidebarHandle = page.getByRole("separator", { name: "Resize lab sidebar" });
+  const sideBox = await sidebarHandle.boundingBox();
+  expect(sideBox).not.toBeNull();
+  await page.mouse.move(sideBox!.x + sideBox!.width / 2, sideBox!.y + sideBox!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(sideBox!.x + 420, sideBox!.y + sideBox!.height / 2, { steps: 8 });
+  await page.mouse.up();
+  await expect(page.getByTestId("lab-sidebar")).toHaveCount(0);
+  await sidebarHandle.dblclick();
+  await expect(page.getByTestId("lab-sidebar")).toBeVisible();
+
+  // Drag the bottom panel edge to zero; its tabs reopen it.
+  const bottomHandle = page.getByRole("separator", { name: "Resize lab bottom panel" });
+  const bottomBox = await bottomHandle.boundingBox();
+  expect(bottomBox).not.toBeNull();
+  await page.mouse.move(
+    bottomBox!.x + bottomBox!.width / 2,
+    bottomBox!.y + bottomBox!.height / 2,
+  );
+  await page.mouse.down();
+  await page.mouse.move(
+    bottomBox!.x + bottomBox!.width / 2,
+    bottomBox!.y + 420,
+    { steps: 8 },
+  );
+  await page.mouse.up();
+  await expect(page.getByTestId("lab-bottom-panel")).toHaveAttribute("data-collapsed", "true");
+  await labTab(page, "Orders");
+  await expect(page.getByTestId("lab-bottom-panel")).toHaveAttribute("data-collapsed", "false");
+
+  // "+" offers layout choices and opens a tab with the chosen one.
+  const tabs = page.getByTestId("topbar-row-1").getByRole("tablist", {
+    name: "Workspace tabs",
+  });
+  const before = await tabs.getByRole("tab").count();
+  await page.getByTestId("topbar-row-1").getByRole("button", { name: "New tab" }).click();
+  await page
+    .getByRole("menu", { name: "New tab layout" })
+    .getByRole("menuitem", { name: "Two charts side by side" })
+    .click();
+  await expect(tabs.getByRole("tab")).toHaveCount(before + 1);
+  await expect(page.locator("[data-chart-surface]")).toHaveCount(2);
+});
+
+test("81.2 random day starts at a session open with 300 bars of history", async ({ page }) => {
+  test.setTimeout(360_000);
+  await login(page);
+  const labId = await createPaperAccount(page, `E2E random lab ${RUN}`);
+  await openLabAccount(page, labId);
+  const replay = page.getByRole("region", { name: "Lab replay" });
+
+  // Read the loaded end date, then configure random day.
+  await replay.getByLabel("Replay start date").click();
+  const endDate = await replay.getByLabel("Session date").inputValue();
+  await replay.getByLabel("Replay start date").click();
+  await replay.getByRole("button", { name: "Random day settings" }).click();
+  const options = page.getByRole("dialog", { name: "Random day options" });
+  await options.getByLabel("Start at").selectOption("london");
+  await expect(options.getByLabel("Weekdays only")).toBeChecked();
+  await options.getByLabel("Range").selectOption("1y");
+  await page.mouse.click(20, 320);
+
+  // The same weekday enumeration as the app: one winter and one summer target.
+  const dates: string[] = [];
+  const addDays = (date: string, days: number) => {
+    const [year, month, day] = date.split("-").map(Number);
+    return new Date(Date.UTC(year!, month! - 1, day! + days)).toISOString().slice(0, 10);
+  };
+  const from = addDays(endDate, -365);
+  for (let date = from; date <= endDate; date = addDays(date, 1)) {
+    const day = new Date(`${date}T00:00:00Z`).getUTCDay();
+    if (day !== 0 && day !== 6) dates.push(date);
+  }
+  const winterDate = dates.find((date) => [0, 1].includes(Number(date.slice(5, 7))))!;
+  const summerDate = dates.find((date) => [6, 7].includes(Number(date.slice(5, 7))))!;
+  expect(winterDate).toBeTruthy();
+  expect(summerDate).toBeTruthy();
+  const winterSeed = (dates.indexOf(winterDate) + 0.5) / dates.length;
+  const summerSeed = (dates.indexOf(summerDate) + 0.5) / dates.length;
+
+  const activeSession = () =>
+    page.evaluate(async (account) => {
+      const response = await fetch(`/api/replay/sessions?accountId=${account}`, {
+        credentials: "same-origin",
+      });
+      const rows = (await response.json()) as Array<{
+        status: string;
+        sessionDate: string;
+        cursorTimestamp: number | null;
+      }>;
+      return rows.find((row) => row.status === "active") ?? null;
+    }, labId);
+
+  for (const [target, seed, utcHour] of [
+    [winterDate, winterSeed, 8],
+    [summerDate, summerSeed, 7],
+  ] as const) {
+    await page.evaluate((value) => {
+      Math.random = () => value;
+    }, seed);
+    await replay.getByRole("button", { name: "Random day", exact: true }).click();
+    await expect
+      .poll(async () => (await activeSession())?.sessionDate ?? null, { timeout: 60_000 })
+      .toBe(target);
+    const session = await activeSession();
+    const openMs = Date.UTC(
+      Number(target.slice(0, 4)),
+      Number(target.slice(5, 7)) - 1,
+      Number(target.slice(8, 10)),
+      utcHour,
+    );
+    expect(session?.cursorTimestamp).toBe(openMs);
+    // 08:00 in London, both sides of DST.
+    const london = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Europe/London",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).format(new Date(session!.cursorTimestamp!));
+    expect(london).toBe("08:00");
+    const day = new Date(`${target}T00:00:00Z`).getUTCDay();
+    expect(day, `${target} is a weekday`).not.toBe(0);
+    expect(day).not.toBe(6);
+    await expect.poll(
+      async () =>
+        Number(
+          await page.locator("[data-chart-surface]").first().getAttribute("data-replay-bars-left"),
+        ),
+      { timeout: 60_000 },
+    ).toBeGreaterThanOrEqual(300);
+    await expect(replay.getByLabel("Replay start date")).toContainText(target);
+    await expect(replay.getByTestId("replay-cursor-time")).toContainText(target);
+  }
+
+  for (const [width, height] of [
+    [1360, 760],
+    [1920, 1080],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await page.screenshot({
+      path: `docs/diagnostics/img/81.2-replay-${width}x${height}.png`,
+      fullPage: false,
+    });
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  // Too little stored history says how many bars there are.
+  await replay.getByLabel("Exit replay").click();
+  await expect(replay.getByLabel("Start replay")).toBeVisible({ timeout: 30_000 });
+  await replay.getByLabel("Replay start date").click();
+  await replay.getByLabel("Session date").fill("2023-11-15");
+  await replay.getByLabel("Start replay").click();
+  const short = replay.locator("[data-replay-short-history]");
+  await expect(short).toBeVisible({ timeout: 60_000 });
+  await expect(short).toContainText(/Only \d+ bars of history/);
 });
 
 test("the kill switch shows a red glyph in the top bar", async ({ page }) => {

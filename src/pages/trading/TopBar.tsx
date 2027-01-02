@@ -1,5 +1,4 @@
 import {
-  Bell,
   ChevronDown,
   Clock,
   Code2,
@@ -7,6 +6,7 @@ import {
   KeyRound,
   Keyboard,
   Layers,
+  LayoutGrid,
   LogOut,
   Plus,
   Search,
@@ -485,13 +485,94 @@ function WorkspaceMenu({
   );
 }
 
+export type NewTabPreset =
+  | "single"
+  | "two-side"
+  | "two-stacked"
+  | "four"
+  | "main-two";
+
+const NEW_TAB_LAYOUTS: Array<{ id: NewTabPreset; label: string }> = [
+  { id: "single", label: "Single chart" },
+  { id: "two-side", label: "Two charts side by side" },
+  { id: "two-stacked", label: "Two charts stacked" },
+  { id: "four", label: "Four charts" },
+  { id: "main-two", label: "Main + two small" },
+];
+
+function NewTabMenu({
+  layouts = [],
+  onPick,
+  onSelectLayout,
+}: {
+  layouts?: string[];
+  onPick?: (preset: NewTabPreset) => void;
+  onSelectLayout?: (name: string) => void;
+}) {
+  return (
+    <DropdownShell
+      label="New tab"
+      menuLabel="New tab layout"
+      trigger={<Plus className="icon-sm" aria-hidden="true" />}
+      triggerClassName="h-7 w-7 justify-center px-0 py-0"
+      menuClassName="min-w-64"
+    >
+      {(close) => (
+        <>
+          <div className="px-3 pb-0.5 pt-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+            New tab with layout
+          </div>
+          {NEW_TAB_LAYOUTS.map((entry) => (
+            <button
+              key={entry.id}
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onPick?.(entry.id);
+                close();
+              }}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-secondary"
+            >
+              <LayoutGrid className="icon-sm shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span className="flex-1 truncate">{entry.label}</span>
+            </button>
+          ))}
+          {layouts.length > 0 && (
+            <>
+              <div className="my-1 border-t border-outline" />
+              <div className="px-3 pb-0.5 pt-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                Saved layouts
+              </div>
+              {layouts.map((name) => (
+                <button
+                  key={`saved-${name}`}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onSelectLayout?.(name);
+                    close();
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-secondary"
+                >
+                  <Layers className="icon-sm shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span className="flex-1 truncate">{name}</span>
+                </button>
+              ))}
+            </>
+          )}
+        </>
+      )}
+    </DropdownShell>
+  );
+}
+
 export interface TopBarProps {
   modeSwitcher: ReactNode;
   children?: ReactNode;
   tabs?: ReactNode;
   onNewTab?: () => void;
+  onNewLayoutChoice?: (preset: NewTabPreset) => void;
   onOpenSearch?: () => void;
-  onOpenNotifications?: () => void;
   onOpenSettings?: (section: SettingsSection) => void;
   onSignOut?: () => void;
   onNewLayout?: () => void;
@@ -503,17 +584,17 @@ export interface TopBarProps {
 }
 
 /**
- * The shell's two rows (docs/design/SHELL.md §2-3): row 1 workspace, tabs,
- * search, lock, notifications and the account menu; row 2 the mode button and
- * the chart toolbar controls handed in as children.
+ * The shell's two rows (docs/design/SHELL.md §2-3, §9.1): row 1 mode, the
+ * workspace dropdown, tabs, "+" layout choice, search, lock and the account
+ * menu last; row 2 the chart toolbar controls handed in as children.
  */
 export function TopBar({
   modeSwitcher,
   children,
   tabs,
   onNewTab,
+  onNewLayoutChoice,
   onOpenSearch,
-  onOpenNotifications,
   onOpenSettings,
   onSignOut,
   onNewLayout,
@@ -529,6 +610,7 @@ export function TopBar({
         data-testid="topbar-row-1"
         className="flex shrink-0 flex-nowrap items-center gap-1 overflow-hidden border-b border-outline bg-card px-2 py-1 text-xs"
       >
+        {modeSwitcher}
         <WorkspaceMenu
           layouts={workspaceLayouts}
           activeLayout={activeLayout}
@@ -543,15 +625,14 @@ export function TopBar({
         >
           {tabs}
         </div>
-        <button
-          type="button"
-          aria-label="New tab"
-          title="New tab"
-          onClick={onNewTab}
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-        >
-          <Plus className="icon-sm" aria-hidden="true" />
-        </button>
+        <NewTabMenu
+          layouts={workspaceLayouts}
+          onPick={(preset) => {
+            if (onNewLayoutChoice) onNewLayoutChoice(preset);
+            else onNewTab?.();
+          }}
+          onSelectLayout={onSelectLayout}
+        />
         <div className="min-w-2 flex-1" />
         <button
           type="button"
@@ -563,22 +644,12 @@ export function TopBar({
           <Search className="icon-sm" aria-hidden="true" />
         </button>
         <TradingLockControl variant="panel" />
-        <button
-          type="button"
-          aria-label="Notifications"
-          title="Notifications"
-          onClick={onOpenNotifications}
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-        >
-          <Bell className="icon-sm" aria-hidden="true" />
-        </button>
         <AccountMenu onOpenSettings={onOpenSettings} onSignOut={onSignOut} />
       </div>
       <div
         data-testid="topbar-row-2"
         className="flex min-w-0 shrink-0 flex-nowrap items-center gap-1 overflow-hidden border-b border-outline bg-card px-2 py-1 text-xs"
       >
-        {modeSwitcher}
         {children}
       </div>
     </>

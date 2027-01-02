@@ -442,6 +442,24 @@ describe("smoke script against a fake server (73.14)", () => {
 });
 
 
+function collectProcess(child: any): Promise<{
+  code: number | null;
+  stdout: string;
+  stderr: string;
+}> {
+  return new Promise((resolve) => {
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (chunk: any) => {
+      stdout += chunk;
+    });
+    child.stderr.on("data", (chunk: any) => {
+      stderr += chunk;
+    });
+    child.on("close", (code: number | null) => resolve({ code, stdout, stderr }));
+  });
+}
+
 async function runDeploy(extraEnv: Record<string, string> = {}): Promise<{
   code: number | null;
   stdout: string;
@@ -504,28 +522,18 @@ esac
     `#!/bin/sh\necho "smoke user=$SMOKE_USER" >> "$HARNESS_LOG"\nexit \${FAKE_SMOKE_CODE:-0}\n`,
   );
   chmodSync(smokeStub, 0o755);
-  const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
-    const child = spawn("bash", [join(runtime.process.cwd(), "deploy", "deploy.sh")], {
-      cwd: runtime.process.cwd(),
-      env: {
-        ...runtime.process.env,
-        PATH: `${bin}:${runtime.process.env.PATH ?? ""}`,
-        SRC: src,
-        SITE: site,
-        HARNESS_LOG: log,
-        ...extraEnv,
-      },
-    });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (chunk: any) => {
-      stdout += chunk;
-    });
-    child.stderr.on("data", (chunk: any) => {
-      stderr += chunk;
-    });
-    child.on("close", (code: number | null) => resolve({ code, stdout, stderr }));
+  const child = spawn("bash", [join(runtime.process.cwd(), "deploy", "deploy.sh")], {
+    cwd: runtime.process.cwd(),
+    env: {
+      ...runtime.process.env,
+      PATH: `${bin}:${runtime.process.env.PATH ?? ""}`,
+      SRC: src,
+      SITE: site,
+      HARNESS_LOG: log,
+      ...extraEnv,
+    },
   });
+  const result = await collectProcess(child);
   return { ...result, log: readFileSync(log, "utf8") };
 }
 
@@ -603,27 +611,15 @@ describe("pipeline guards (73.20)", () => {
     const fake = join(dir, "node");
     writeFileSync(fake, "#!/bin/sh\necho v20.0.0\n");
     chmodSync(fake, 0o755);
-    const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>(
-      (resolve) => {
-        const child = spawn(
-          "bash",
-          [join(runtime.process.cwd(), "scripts", "smoke.sh"), "http://127.0.0.1:1"],
-          {
-            cwd: runtime.process.cwd(),
-            env: { ...runtime.process.env, PATH: `${dir}:${runtime.process.env.PATH ?? ""}` },
-          },
-        );
-        let stdout = "";
-        let stderr = "";
-        child.stdout.on("data", (chunk: any) => {
-          stdout += chunk;
-        });
-        child.stderr.on("data", (chunk: any) => {
-          stderr += chunk;
-        });
-        child.on("close", (code: number | null) => resolve({ code, stdout, stderr }));
+    const child = spawn(
+      "bash",
+      [join(runtime.process.cwd(), "scripts", "smoke.sh"), "http://127.0.0.1:1"],
+      {
+        cwd: runtime.process.cwd(),
+        env: { ...runtime.process.env, PATH: `${dir}:${runtime.process.env.PATH ?? ""}` },
       },
     );
+    const result = await collectProcess(child);
     expect(result.code).toBe(2);
     expect(result.stderr).toMatch(/node 22 or newer is required/i);
     expect(result.stderr).toContain("v20.0.0");

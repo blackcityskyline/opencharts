@@ -5,6 +5,7 @@ import {
   parseLayouts,
   renameLayout,
   type StoredLayouts,
+  type Tiling,
 } from "./chart-layouts.ts";
 import type { DrawingLine, Timeframe } from "./constants.ts";
 import type { IndicatorInstance } from "../../lib/indicator-plugins/types.ts";
@@ -30,11 +31,13 @@ export function addLayoutTab(
   name: string,
   symbol: string,
   timeframe: Timeframe,
+  count = 1,
+  tiling: Tiling = "grid",
 ): StoredLayouts {
   if (store.layouts.some((layout) => layout.name === name)) {
     return { ...store, active: name };
   }
-  const created = makeLayout(name, 1, symbol, timeframe);
+  const created = makeLayout(name, count, symbol, timeframe, tiling);
   return { active: name, layouts: [...store.layouts, created] };
 }
 
@@ -145,7 +148,15 @@ export type LayoutAction =
         indicators?: IndicatorInstance[];
       };
     }
-  | { type: "new"; name: string; symbol: string; timeframe: Timeframe }
+  | {
+      type: "new";
+      name: string;
+      symbol: string;
+      timeframe: Timeframe;
+      /** 81.1: the layout choice made in "+" (defaults to a single chart). */
+      count?: number;
+      tiling?: Tiling;
+    }
   | { type: "rename"; from: string; to: string }
   | { type: "close"; name: string }
   | { type: "reorder"; from: number; to: number };
@@ -172,7 +183,14 @@ export function applyLayoutAction(store: StoredLayouts, action: LayoutAction): S
       return { active: action.name, layouts };
     }
     case "new":
-      return addLayoutTab(store, action.name, action.symbol, action.timeframe);
+      return addLayoutTab(
+        store,
+        action.name,
+        action.symbol,
+        action.timeframe,
+        action.count,
+        action.tiling,
+      );
     case "rename": {
       const name = action.to.trim();
       if (!name || name === action.from || store.layouts.some((l) => l.name === name)) {

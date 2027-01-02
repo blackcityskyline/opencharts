@@ -8,6 +8,8 @@ import {
   Bell,
   CalendarDays,
   CandlestickChart,
+  ChevronDown,
+  ChevronUp,
   Circle,
   ClipboardList,
   Clock,
@@ -38,6 +40,7 @@ import {
   Repeat,
   Ruler,
   SlidersHorizontal,
+  Settings2,
   Spline,
   Square,
   Star,
@@ -73,7 +76,9 @@ import {
 import { loadFavorites, saveFavorites, toggleFavorite } from "./timeframe-favorites.ts";
 import { loadRecentTimeframes, recordRecentTimeframe } from "./timeframe-favorites.ts";
 import { MenuButton, ToolbarDropdown } from "./toolbar-menu.tsx";
+import { OPEN_CHART_SETTINGS } from "./settings-event.ts";
 import { getPipDigits, spreadInPips, tickSizeDecimals } from "./utils.ts";
+import type { LabSidebarPanelId } from "./lab-layout.ts";
 
 // Menus, the picker and the snapshots are opened from the toolbar; keeping
 // them out of the entry chunk is 47.1, the toolbar itself stays eager.
@@ -160,6 +165,15 @@ export interface ChartToolbarProps {
   onToggleZen?: () => void;
   onOpenIndicatorSettings?: (uid: string) => void;
   onOpenSearch?: () => void;
+  onOpenNotifications?: () => void;
+  /** 81.1: the Lab's configurable sidebar panels and hide/show action. */
+  labSidebar?: {
+    panels: Array<{ id: LabSidebarPanelId; label: string; visible: boolean }>;
+    hidden: boolean;
+    onTogglePanel: (id: LabSidebarPanelId) => void;
+    onMovePanel: (id: LabSidebarPanelId, direction: -1 | 1) => void;
+    onToggleSidebar: () => void;
+  };
 }
 const DRAWING_TOOLS = [
   { tool: "horizontal" as const, icon: Minus, label: "Horizontal Line", shortcut: "Alt+H" },
@@ -258,6 +272,8 @@ export function ChartToolbar({
   zen = false,
   onToggleZen,
   onOpenSearch,
+  onOpenNotifications,
+  labSidebar,
 }: ChartToolbarProps) {
   const [favorites, setFavorites] = useState<Timeframe[]>(loadFavorites);
   const [recent, setRecent] = useState<Timeframe[]>(loadRecentTimeframes);
@@ -552,7 +568,75 @@ export function ChartToolbar({
       ],
     },
   ];
-  const sidebarPanel = (close: () => void) => (
+  const sidebarPanel = (close: () => void) => {
+    if (labSidebar) {
+      return (
+        <>
+          <p className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+            Sidebar panels
+          </p>
+          {labSidebar.panels.map((item, index) => (
+            <div key={item.id} className="flex items-center">
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={item.visible}
+                aria-label={item.label}
+                onClick={() => labSidebar.onTogglePanel(item.id)}
+                className="flex min-w-0 flex-1 items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-secondary"
+              >
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-control border border-outline text-[9px]",
+                    item.visible && "border-outline bg-primary/15 text-primary",
+                  )}
+                >
+                  {item.visible ? "✓" : ""}
+                </span>
+                <span className="flex-1 truncate">{item.label}</span>
+              </button>
+              <button
+                type="button"
+                aria-label={`Move ${item.label} up`}
+                title={`Move ${item.label} up`}
+                disabled={index === 0}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  labSidebar.onMovePanel(item.id, -1);
+                }}
+                className="flex h-6 w-5 shrink-0 items-center justify-center rounded-control text-muted-foreground hover:bg-secondary disabled:opacity-30"
+              >
+                <ChevronUp className="icon-xs" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                aria-label={`Move ${item.label} down`}
+                title={`Move ${item.label} down`}
+                disabled={index === labSidebar.panels.length - 1}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  labSidebar.onMovePanel(item.id, 1);
+                }}
+                className="mr-1 flex h-6 w-5 shrink-0 items-center justify-center rounded-control text-muted-foreground hover:bg-secondary disabled:opacity-30"
+              >
+                <ChevronDown className="icon-xs" aria-hidden="true" />
+              </button>
+            </div>
+          ))}
+          <div className="my-1 border-t border-outline" />
+          <MenuButton
+            icon={PanelRightClose}
+            label={labSidebar.hidden ? "Show sidebar" : "Hide sidebar"}
+            onClick={() => {
+              labSidebar.onToggleSidebar();
+              close();
+            }}
+          />
+        </>
+      );
+    }
+    return (
     <>
       {sidebarSections.map((section) =>
         section.items.length === 0 ? null : (
@@ -564,7 +648,7 @@ export function ChartToolbar({
               const Icon = item.icon;
               const pinned = Boolean(item.panel && pinnedPanels.includes(item.panel));
               return (
-                <div key={item.key} className="flex items-center">
+            <div key={item.key} className="flex items-center">
                   <button
                     type="button"
                     role="menuitem"
@@ -616,7 +700,8 @@ export function ChartToolbar({
         ),
       )}
     </>
-  );
+    );
+  };
   const layoutPanel = (close: () => void) => (
     <>
       <p className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
@@ -775,6 +860,24 @@ export function ChartToolbar({
           <ToolbarDropdown label="Replay" icon={History} iconOnly>
             {(close) => replayPanel(close)}
           </ToolbarDropdown>
+          <button
+            type="button"
+            aria-label="Alerts"
+            title="Alerts"
+            onClick={() => onOpenNotifications?.()}
+            className="flex min-h-7 items-center justify-center rounded-control px-1.5 py-1 text-muted-foreground transition-colors hover:bg-secondary/80 hover:text-foreground"
+          >
+            <Bell className="icon-sm" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            aria-label="Chart settings"
+            title="Chart settings"
+            onClick={() => window.dispatchEvent(new Event(OPEN_CHART_SETTINGS))}
+            className="flex min-h-7 items-center justify-center rounded-control px-1.5 py-1 text-muted-foreground transition-colors hover:bg-secondary/80 hover:text-foreground"
+          >
+            <Settings2 className="icon-sm" aria-hidden="true" />
+          </button>
           <ToolbarDropdown
             label="Layout and view"
             menuLabel="Layout and view"
@@ -798,7 +901,7 @@ export function ChartToolbar({
         </ToolbarDropdown>
       )}
       <div className="ml-auto flex shrink-0 items-center gap-1">
-        <ToolbarDropdown label="Sidebar" icon={PanelRightOpen} iconOnly align="right">
+        <ToolbarDropdown label="Sidebar" icon={PanelRightOpen} align="right">
           {(close) => sidebarPanel(close)}
         </ToolbarDropdown>
       </div>

@@ -31,6 +31,8 @@ afterEach(() => {
       replayBufferEnd: null,
       replayBarInterval: "1m",
       replayBarIntervalMs: 60_000,
+      replaySessionDate: null,
+      replayHistoryBars: null,
     }),
   );
 });
@@ -79,7 +81,11 @@ describe("replay transport", () => {
       "Replay step",
       "Replay start date",
       "Follow chart",
-      "Random bar",
+      "Session jump",
+      "Previous session open",
+      "Next session open",
+      "Random day",
+      "Random day settings",
       "Exit replay",
     ]);
   });
@@ -95,7 +101,11 @@ describe("replay transport", () => {
       "Replay step",
       "Replay start date",
       "Follow chart",
-      "Random bar",
+      "Session jump",
+      "Previous session open",
+      "Next session open",
+      "Random day",
+      "Random day settings",
       "Exit replay",
     ]);
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { api } from "../../services/api.ts";
 import { useReplaySession } from "../../services/queries.ts";
 import type { Candle } from "../../services/schemas.ts";
@@ -8,6 +8,7 @@ import { activeSession } from "../../services/replay.ts";
 import { anchorForSymbol, type Anchor } from "../../lib/stepper.ts";
 import type { Timeframe } from "./constants.ts";
 import { replayCandles } from "./replay-chart.ts";
+import { REPLAY_HISTORY_FETCH_BARS } from "./replay-start.ts";
 
 type ReplaySessionData = NonNullable<Awaited<ReturnType<typeof api.replayGetSession>>>;
 type ReplayTradeEvents = ReplaySessionData["tradeEvents"];
@@ -44,6 +45,41 @@ export function useReplayChartData(
   const setSelectedSymbol = useTradingStore((s) => s.setSelectedSymbol);
   const selectedSymbol = useTradingStore((s) => s.selectedSymbol);
   const symbols = useTradingStore((s) => s.symbols);
+  const setReplayHistoryBars = useTradingStore((s) => s.setReplayHistoryBars);
+  const historyKey =
+    isReplaying && replaySessionDate ? `${replaySessionDate}|${selectedSymbol}|${timeframe}` : "";
+  const [priorCache, setPriorCache] = useState<{ key: string; bars: Candle[] } | null>(null);
+  const priorBars = useMemo(
+    () => (priorCache?.key === historyKey ? priorCache.bars : []),
+    [priorCache, historyKey],
+  );
+  const priorLoading = Boolean(historyKey) && priorCache?.key !== historyKey;
+
+  // 81.2: the chart shows real history to the left of the replay cursor, not
+  // only the session day's warmup. Fetch the chart timeframe before the day
+  // starts; the session buffer still drives the stepping and the ledger.
+  useEffect(() => {
+    if (!historyKey || !replaySessionDate) return;
+    const dayStart = new Date(`${replaySessionDate}T00:00:00`).getTime();
+    if (!Number.isFinite(dayStart)) return;
+    let cancelled = false;
+    void api
+      .getCandles(selectedSymbol, timeframe, REPLAY_HISTORY_FETCH_BARS, { toMs: dayStart })
+      .then((bars) => {
+        if (!cancelled) {
+          setPriorCache({
+            key: historyKey,
+            bars: bars.filter((bar) => bar.time * 1000 < dayStart),
+          });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setPriorCache({ key: historyKey, bars: [] });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [historyKey, replaySessionDate, selectedSymbol, timeframe]);
 
   // 78.2: the ocd build keeps replay sessions on a lab account; the active
   // session remembers which account owns the bars.
@@ -74,7 +110,7 @@ export function useReplayChartData(
   // Progressive reveal through the stepping engine: bars up to the cursor,
   // built at the chart interval, so switching timeframes mid-replay keeps the
   // same timestamp and a closed bar never changes.
-  const candles = useMemo<Candle[] | null>(() => {
+  const replayBars = useMemo<Candle[] | null>(() => {
     if (!isReplaying || !data || data.tickBuffer.length === 0) return null;
     const symbol = symbols.find((s) => s.name === selectedSymbol || s.id === selectedSymbol);
     return replayCandles(
@@ -93,8 +129,30 @@ export function useReplayChartData(
     anchorOverride,
   ]);
 
+  const merged = useMemo<Candle[] | null>(() => {
+    if (!replayBars || priorLoading) return null;
+    const prior = priorBars.filter(
+      (bar) =>
+        replayCursorTimestamp == null || bar.time * 1000 < replayCursorTimestamp,
+    );
+    if (prior.length === 0) return replayBars;
+    const byTime = new Map<number, Candle>();
+    for (const bar of prior) byTime.set(bar.time, bar);
+    for (const bar of replayBars) byTime.set(bar.time, bar);
+    return [...byTime.values()].sort((left, right) => left.time - right.time);
+  }, [replayBars, priorBars, priorLoading, replayCursorTimestamp]);
+
+  useEffect(() => {
+    if (!isReplaying || !merged || replayCursorTimestamp == null) {
+      if (!isReplaying) setReplayHistoryBars(null);
+      return;
+    }
+    const before = merged.filter((bar) => bar.time * 1000 < replayCursorTimestamp).length;
+    setReplayHistoryBars(before);
+  }, [isReplaying, merged, replayCursorTimestamp, setReplayHistoryBars]);
+
   return {
-    replayCandles: candles,
+    replayCandles: merged,
     replayTradeEvents: isReplaying ? data?.tradeEvents : undefined,
   };
 }

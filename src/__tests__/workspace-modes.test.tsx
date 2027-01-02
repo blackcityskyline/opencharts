@@ -12,7 +12,10 @@ const settingsLoad = vi.hoisted(() => ({ count: 0 }));
 vi.mock("@/pages/trading/LabPanel", async () => {
   labLoad.count += 1;
   const React = await import("react");
-  return { LabPanel: () => React.createElement("div", null, "Lab accounts") };
+  return {
+    LabPanel: ({ chart }: { chart?: React.ReactNode }) =>
+      React.createElement(React.Fragment, null, React.createElement("div", null, "Lab accounts"), chart),
+  };
 });
 vi.mock("@/pages/trading/OcdJournalPanel", async () => {
   journalLoad.count += 1;

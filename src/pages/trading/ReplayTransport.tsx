@@ -2,8 +2,11 @@ import { useState, type CSSProperties } from "react";
 import {
   CalendarDays,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Crosshair,
   Pause,
+  Pin,
   Play,
   Plus,
   Shuffle,
@@ -12,9 +15,10 @@ import {
   X,
 } from "lucide-react";
 import { cn, toLocalDateString } from "../../lib/utils.ts";
-import { useTradingStore } from "../../services/store.tsx";
+import { useAuthStore, useTradingStore } from "../../services/store.tsx";
 import { api } from "../../services/api.ts";
 import { safeSession } from "../../lib/safe-storage.ts";
+import { readTraderPrefs, writeTraderPrefs } from "../../hooks/useTraderPreferences.ts";
 import { useChartPreferences } from "../../hooks/useChartPreferences.ts";
 import {
   chartThemeFor,
@@ -25,7 +29,49 @@ import {
 import { REPLAY_SPEED_MAX, REPLAY_SPEED_MIN } from "../../services/replay.ts";
 import { REPLAY_STEP_SECONDS } from "./replay-chart.ts";
 import { REPLAY_STARTING_BALANCE, useReplayPaperStore } from "./replay-paper.ts";
-import { seekReplay, startReplayOnDate, stepReplay } from "./replay-actions.ts";
+import {
+  DEFAULT_RANDOM_DAY_SETTINGS,
+  MIN_REPLAY_HISTORY_BARS,
+  SESSION_OPEN_PRESETS,
+  dateBoundsForRange,
+  sessionOpenMs,
+  shiftTradingDate,
+  type RandomDayRange,
+  type RandomDaySettings,
+  type ReplaySessionStart,
+  type SessionPresetId,
+} from "./replay-start.ts";
+import {
+  seekReplay,
+  startRandomDayReplay,
+  startReplayAt,
+  startReplayOnDate,
+  stepReplay,
+} from "./replay-actions.ts";
+
+const RANDOM_SETTINGS_KEY = "replay_random_day";
+const JUMP_PRESET_KEY = "replay_session_jump";
+
+function loadRandomSettings(userId: string | null | undefined): RandomDaySettings {
+  const raw = readTraderPrefs(userId)[RANDOM_SETTINGS_KEY];
+  if (!raw) return { ...DEFAULT_RANDOM_DAY_SETTINGS };
+  try {
+    const parsed = JSON.parse(raw) as Partial<RandomDaySettings>;
+    return {
+      ...DEFAULT_RANDOM_DAY_SETTINGS,
+      ...parsed,
+    };
+  } catch {
+    return { ...DEFAULT_RANDOM_DAY_SETTINGS };
+  }
+}
+
+function loadJumpPreset(userId: string | null | undefined): SessionPresetId {
+  const raw = readTraderPrefs(userId)[JUMP_PRESET_KEY];
+  return SESSION_OPEN_PRESETS.some((preset) => preset.id === raw)
+    ? (raw as SessionPresetId)
+    : "london";
+}
 
 /** Playback pace in multiples of one step per real second. */
 const SPEED_MIN = REPLAY_SPEED_MIN;
@@ -54,13 +100,10 @@ function stepMenu(): TimeframeMeta[] {
 const BTN =
   "p-1 rounded-control focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--replay-active)] disabled:opacity-40 disabled:pointer-events-none";
 
-function formatReplayTime(epochMs: number): string {
-  return new Date(epochMs).toLocaleTimeString("en-US", {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  });
+function formatCursorStamp(epochMs: number): string {
+  const date = new Date(epochMs);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 /** Paper equity, as a sparkline plus the P&L against the starting balance. */
@@ -249,9 +292,22 @@ function StepMenu({ value, onPick }: { value: string; onPick: (tf: string) => vo
 export function ReplayTransport({
   accountId,
   lastBarDate,
+  historyStartDate,
+  historyEndDate,
+  pinned = true,
+  onTogglePinned,
+  floating = false,
 }: {
   accountId: string;
   lastBarDate?: string;
+  /** 81.2: earliest loaded chart candle, for the "All loaded history" range. */
+  historyStartDate?: string;
+  /** 81.2: newest loaded live candle, so a running replay does not shrink the range. */
+  historyEndDate?: string;
+  /** 81.1: docked under the chart or a floating island over it. */
+  pinned?: boolean;
+  onTogglePinned?: () => void;
+  floating?: boolean;
 }) {
   const {
     isReplaying,
@@ -264,11 +320,12 @@ export function ReplayTransport({
     replayBufferStart,
     replayBufferEnd,
     replayFollowChart,
+    replayHistoryBars,
     setReplaySecondsPerBar,
     setReplayBarInterval,
     setReplayFollowChart,
-    requestRandomReplay,
   } = useTradingStore();
+  const userId = useAuthStore((s) => s.user?.id);
 
   const storageKey = `replay_session_date_${accountId}`;
   const equity = useReplayPaperStore((s) => s.equity);
@@ -281,8 +338,39 @@ export function ReplayTransport({
     safeSession.getItem(storageKey),
   );
   const [dateOpen, setDateOpen] = useState(false);
+  const [randomOpen, setRandomOpen] = useState(false);
+  const [jumpPresetState, setJumpPresetState] = useState<{
+    userId: string | undefined;
+    preset: SessionPresetId;
+  }>(() => ({ userId, preset: loadJumpPreset(userId) }));
+  const jumpPreset =
+    jumpPresetState.userId === userId ? jumpPresetState.preset : loadJumpPreset(userId);
+  const [randomState, setRandomState] = useState<{
+    userId: string | undefined;
+    settings: RandomDaySettings;
+  }>(() => ({ userId, settings: loadRandomSettings(userId) }));
+  const randomSettings = (
+    randomState.userId === userId ? randomState.settings : loadRandomSettings(userId)
+  );
   const chosenDate = replaySessionDate ?? sessionDate ?? lastBarDate ?? toLocalDateString();
   const startDate = sessionDate ?? lastBarDate ?? null;
+  const bounds = dateBoundsForRange(
+    randomSettings.range,
+    historyEndDate ?? lastBarDate ?? toLocalDateString(),
+    historyStartDate,
+  );
+
+  const updateRandomSettings = (patch: Partial<RandomDaySettings>) => {
+    const next = { ...randomSettings, ...patch };
+    setRandomState({ userId, settings: next });
+    const prefs = readTraderPrefs(userId);
+    writeTraderPrefs({ ...prefs, [RANDOM_SETTINGS_KEY]: JSON.stringify(next) }, userId);
+  };
+  const updateJumpPreset = (preset: SessionPresetId) => {
+    setJumpPresetState({ userId, preset });
+    const prefs = readTraderPrefs(userId);
+    writeTraderPrefs({ ...prefs, [JUMP_PRESET_KEY]: preset }, userId);
+  };
 
   const handleDateChange = (date: string) => {
     setSessionDate(date);
@@ -293,6 +381,19 @@ export function ReplayTransport({
   const handleStart = () => {
     if (startDate == null) return;
     startReplayOnDate(accountId, startDate);
+  };
+  const handleRandomDay = () => {
+    void startRandomDayReplay(accountId, randomSettings, bounds).then((started) => {
+      if (started) setRandomOpen(false);
+    });
+  };
+  const handleSessionJump = (direction: -1 | 1) => {
+    const reference = replaySessionDate ?? chosenDate;
+    const date = shiftTradingDate(reference, direction);
+    setSessionDate(date);
+    safeSession.setItem(storageKey, date);
+    const openMs = sessionOpenMs(date, jumpPreset);
+    void startReplayAt(accountId, date, openMs).catch(() => null);
   };
   const handlePause = () => api.replayPause(accountId, chosenDate).catch(() => null);
   const handleResume = () => api.replayResume(accountId, chosenDate).catch(() => null);
@@ -305,10 +406,33 @@ export function ReplayTransport({
 
   return (
     <div
-      className="flex flex-wrap items-center justify-center gap-2 border-t border-outline bg-card px-3 py-1 text-[var(--replay-text)] shrink-0 select-none"
+      className={cn(
+        "flex flex-wrap items-center justify-center gap-2 px-3 py-1 text-[var(--replay-text)] shrink-0 select-none",
+        floating
+          ? "rounded-panel border border-outline bg-card shadow-xl"
+          : "border-t border-outline bg-card",
+      )}
       style={replayChromeVars(theme) as CSSProperties}
       data-replay-transport
+      data-replay-pinned={pinned ? "true" : "false"}
     >
+      {onTogglePinned && (
+        <button
+          type="button"
+          onClick={onTogglePinned}
+          aria-label={pinned ? "Unpin replay bar" : "Pin replay bar"}
+          title={pinned ? "Unpin replay bar" : "Pin replay bar"}
+          aria-pressed={!pinned}
+          className={cn(
+            BTN,
+            pinned
+              ? "text-[var(--replay-active)] hover:bg-secondary"
+              : "text-muted-foreground hover:bg-secondary hover:text-foreground",
+          )}
+        >
+          <Pin className="icon-sm" fill={pinned ? "currentColor" : "none"} />
+        </button>
+      )}
       <button
         type="button"
         onClick={() => stepReplay(accountId, -1)}
@@ -375,12 +499,12 @@ export function ReplayTransport({
           aria-expanded={dateOpen}
           className={cn(
             BTN,
-            "flex items-center gap-1 border border-outline px-1 py-0.5 text-[10px] tabular-nums text-foreground",
+            "relative z-50 flex items-center gap-1 border border-outline px-1 py-0.5 text-[10px] tabular-nums text-foreground",
             dateOpen && "bg-secondary",
           )}
         >
           <CalendarDays className="icon-sm" />
-          {sessionDate && <span>{sessionDate}</span>}
+          {(isReplaying || sessionDate) && <span>{chosenDate}</span>}
         </button>
         {dateOpen && !isReplaying && (
           <>
@@ -417,15 +541,144 @@ export function ReplayTransport({
         <Crosshair className="icon-sm" />
       </button>
 
-      <button
-        type="button"
-        onClick={requestRandomReplay}
-        aria-label="Random bar"
-        title="Start at a random bar"
-        className={cn(BTN, "hover:bg-secondary hover:text-foreground")}
-      >
-        <Shuffle className="icon-md" />
-      </button>
+      <div className="flex items-center gap-0.5">
+        <select
+          aria-label="Session jump"
+          title="Jump to a session open"
+          value={jumpPreset}
+          onChange={(event) => updateJumpPreset(event.target.value as SessionPresetId)}
+          className="rounded-control border border-outline bg-transparent px-1 py-0.5 text-[10px] text-foreground"
+        >
+          {SESSION_OPEN_PRESETS.map((preset) => (
+            <option key={preset.id} value={preset.id}>
+              {preset.label}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          onClick={() => handleSessionJump(-1)}
+          aria-label="Previous session open"
+          title="Previous session open"
+          className={cn(BTN, "hover:bg-secondary hover:text-foreground")}
+        >
+          <ChevronLeft className="icon-sm" />
+        </button>
+        <button
+          type="button"
+          onClick={() => handleSessionJump(1)}
+          aria-label="Next session open"
+          title="Next session open"
+          className={cn(BTN, "hover:bg-secondary hover:text-foreground")}
+        >
+          <ChevronRight className="icon-sm" />
+        </button>
+      </div>
+
+      <div className="relative inline-flex items-center">
+        <button
+          type="button"
+          onClick={handleRandomDay}
+          aria-label="Random day"
+          title="Jump to a random day"
+          className={cn(
+            BTN,
+            "relative z-50 flex items-center gap-1 border border-outline px-1.5 py-0.5 text-[10px] text-foreground hover:bg-secondary",
+          )}
+        >
+          <Shuffle className="icon-sm" />
+          <span>Random day</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setRandomOpen((value) => !value)}
+          aria-label="Random day settings"
+          title="Random day settings"
+          aria-expanded={randomOpen}
+          className={cn(
+            BTN,
+            "relative z-50 border border-l-0 border-outline px-1 py-0.5 hover:bg-secondary",
+            randomOpen && "bg-secondary",
+          )}
+        >
+          <ChevronDown className="icon-xs" />
+        </button>
+        {randomOpen && (
+          <>
+            <div className="fixed inset-0 z-40" onClick={() => setRandomOpen(false)} />
+            <div
+              role="dialog"
+              aria-label="Random day options"
+              className="absolute bottom-full left-0 z-50 mb-1 grid w-64 gap-2 rounded-panel border border-outline bg-card p-2 text-[11px] shadow-2xl"
+            >
+              <label className="grid gap-0.5">
+                <span className="text-muted-foreground">Start at</span>
+                <select
+                  aria-label="Start at"
+                  value={randomSettings.start}
+                  onChange={(event) =>
+                    updateRandomSettings({
+                      start: event.target.value as ReplaySessionStart,
+                    })
+                  }
+                  className="rounded-control border border-outline bg-background px-1.5 py-1 text-foreground"
+                >
+                  {SESSION_OPEN_PRESETS.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.label}
+                    </option>
+                  ))}
+                  <option value="custom">Custom hour</option>
+                </select>
+              </label>
+              <label className="grid gap-0.5">
+                <span className="text-muted-foreground">Custom hour (app zone)</span>
+                <input
+                  aria-label="Custom hour"
+                  value={randomSettings.customHour}
+                  disabled={randomSettings.start !== "custom"}
+                  onChange={(event) => updateRandomSettings({ customHour: event.target.value })}
+                  placeholder="08:00"
+                  className="rounded-control border border-outline bg-background px-1.5 py-1 text-foreground disabled:opacity-50"
+                />
+              </label>
+              <label className="grid gap-0.5">
+                <span className="text-muted-foreground">Range</span>
+                <select
+                  aria-label="Range"
+                  value={randomSettings.range}
+                  onChange={(event) =>
+                    updateRandomSettings({ range: event.target.value as RandomDayRange })
+                  }
+                  className="rounded-control border border-outline bg-background px-1.5 py-1 text-foreground"
+                >
+                  <option value="3m">Last 3 months</option>
+                  <option value="1y">Last year</option>
+                  <option value="loaded">All loaded history</option>
+                </select>
+              </label>
+              <label className="flex items-center gap-2 text-foreground">
+                <input
+                  type="checkbox"
+                  aria-label="Weekdays only"
+                  checked={randomSettings.weekdaysOnly}
+                  onChange={(event) =>
+                    updateRandomSettings({ weekdaysOnly: event.target.checked })
+                  }
+                />
+                Weekdays only
+              </label>
+              <label
+                className="flex items-center gap-2 text-muted-foreground"
+                title="Needs calendar data for the day"
+              >
+                <input type="checkbox" aria-label="Skip high-impact news" disabled />
+                Skip high-impact news (needs calendar)
+              </label>
+            </div>
+          </>
+        )}
+      </div>
 
       <button
         type="button"
@@ -451,11 +704,26 @@ export function ReplayTransport({
         />
       )}
       {isReplaying && replayCursorTimestamp != null && (
-        <span className="text-[10px] font-mono tabular-nums text-foreground">
-          {formatReplayTime(replayCursorTimestamp)}
+        <span
+          data-testid="replay-cursor-time"
+          className="text-[10px] font-mono tabular-nums text-foreground"
+        >
+          {formatCursorStamp(replayCursorTimestamp)}
         </span>
       )}
       {isReplaying && <EquitySpark points={equity} />}
+      {isReplaying &&
+        replayHistoryBars != null &&
+        replayHistoryBars < MIN_REPLAY_HISTORY_BARS && (
+          <span
+            role="status"
+            data-replay-short-history
+            className="basis-full text-center text-[10px] text-amber-500"
+          >
+            Only {replayHistoryBars} bars of history before this start (
+            {MIN_REPLAY_HISTORY_BARS} needed).
+          </span>
+        )}
       <span
         data-replay-indicator-note
         title="Indicators are calculated on the full series; during replay they show final values"

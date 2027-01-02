@@ -117,7 +117,7 @@ import {
 } from "./lab-trade-chart.ts";
 import { activateLabPosition } from "../../lib/lab-position-trade.ts";
 import { DrawingsPrimitive } from "../../lib/chart-plugins/drawing-tools/drawings-primitive.ts";
-import { barCenterX, barTimeToSec, randomBarTime } from "./replay-start.ts";
+import { barCenterX, barTimeToSec } from "./replay-start.ts";
 import { followRange, followScrollNeeded } from "./replay-follow.ts";
 import {
   DrawingContextMenu,
@@ -404,6 +404,8 @@ export interface ChartPanelProps {
   /** A grid cell that cannot store a drawing omits the menu entries that would
    *  claim it did (61.7). */
   drawingsEditable?: boolean;
+  /** 81.1: the Lab frame owns the rail (pinned or floating). */
+  showDrawingRail?: boolean;
 }
 
 // ── Chart plugin overlays ─────────────────────────────────────────────────────
@@ -1360,6 +1362,7 @@ export function ChartPanel({
   onChartReady,
   registerSnapshot = true,
   drawingsEditable = true,
+  showDrawingRail = true,
 }: ChartPanelProps) {
   const queryClient = useQueryClient();
   const lastGapRefetchAtRef = useRef<number>(0);
@@ -1415,7 +1418,7 @@ export function ChartPanel({
   const [labTrade, setLabTrade] = useState<LabTradeFocus | null>(null);
   const replayArming = useTradingStore((s) => s.replayArming);
   const replayFollowChart = useTradingStore((s) => s.replayFollowChart);
-  const replayRandomRequest = useTradingStore((s) => s.replayRandomRequest);
+  const replayHistoryBars = useTradingStore((s) => s.replayHistoryBars);
   const armingRef = useRef(replayArming);
   const [armingX, setArmingX] = useState<number | null>(null);
   /** The snap only exists while armed; a stale x from the last cut never paints. */
@@ -1427,13 +1430,15 @@ export function ChartPanel({
     if (container) {
       const armed = replayArming && registerSnapshot;
       container.dataset.replayArmed = armed ? "true" : "false";
+      container.dataset.replayBarsLeft =
+        isReplaying && replayHistoryBars != null ? String(replayHistoryBars) : "";
       if (armed) {
         container.style.cursor = REPLAY_ARM_CURSOR;
       } else if (container.style.cursor === REPLAY_ARM_CURSOR) {
         container.style.cursor = "";
       }
     }
-  }, [replayArming, registerSnapshot]);
+  }, [replayArming, registerSnapshot, isReplaying, replayHistoryBars]);
 
   // Escape leaves the cut without starting replay.
   useEffect(() => {
@@ -1859,20 +1864,6 @@ export function ChartPanel({
       candleSeries.applyOptions({ visible: true });
     };
   }, [compareSymbol, compareBars, chartData, selectedSymbol, chartPrefs.chartType, chartEpoch]);
-
-  // The random-bar button lives in the replay HUD, which has no candles; the
-  // request counter reaches the chart, which does.
-  const lastRandomRequestRef = useRef(replayRandomRequest);
-  useEffect(() => {
-    if (replayRandomRequest === lastRandomRequestRef.current) return;
-    lastRandomRequestRef.current = replayRandomRequest;
-    // The request is a store counter, so every mounted chart sees it; only the
-    // primary answers, or N cells start N replay sessions.
-    if (!registerSnapshot) return;
-    const barSec = randomBarTime(allCandles);
-    const accountId = useTradingStore.getState().activeAccountId;
-    if (barSec != null && accountId) startReplayAtBar(accountId, barSec);
-  }, [replayRandomRequest, allCandles, registerSnapshot]);
 
   const {
     newsConfig,
@@ -2739,10 +2730,18 @@ export function ChartPanel({
       return;
     }
 
-    // Entering or leaving replay swaps the whole day's series; fitting avoids
-    // keeping the live chart's logical range (and mapping clicks to another
-    // month's whitespace).
-    scrollOrFit(chartRef.current, chartData.length);
+    // 81.2: a replay opens at the normal bar width with the loaded history to
+    // the left of the cursor; only live history may fit a short series.
+    if (isReplaying) {
+      const chart = chartRef.current;
+      const timeScale = chart?.timeScale();
+      if (chart && timeScale) {
+        chart.applyOptions({ timeScale: { barSpacing: 6 } });
+        timeScale.scrollToPosition(8, false);
+      }
+    } else {
+      scrollOrFit(chartRef.current, chartData.length);
+    }
     // eslint-disable-next-line react-hooks/immutability
     lastLoadKeyRef.current = loadKey;
     // eslint-disable-next-line react-hooks/immutability
@@ -3190,12 +3189,14 @@ export function ChartPanel({
       )}
 
       {/* Left vertical tool rail (TradingView-style grouped flyouts) */}
-      <Suspense fallback={null}>
-        <DrawingToolRail
-          drawingTool={drawingTool}
-          onDrawingTool={(t) => onDrawingToolSelect?.(t)}
-        />
-      </Suspense>
+      {showDrawingRail && (
+        <Suspense fallback={null}>
+          <DrawingToolRail
+            drawingTool={drawingTool}
+            onDrawingTool={(t) => onDrawingToolSelect?.(t)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

@@ -29,8 +29,9 @@ import { registerCommand, unregisterCommand } from "../lib/commands.ts";
 import { settingsSync, SETTINGS_BOOTSTRAP } from "../lib/settings-sync.ts";
 import { ListTree, X } from "lucide-react";
 import { ModeSwitcher, useWorkspaceMode } from "./trading/WorkspaceMode.tsx";
-import { TopBar } from "./trading/TopBar.tsx";
+import { TopBar, type NewTabPreset } from "./trading/TopBar.tsx";
 import { WorkspaceTabs } from "./trading/WorkspaceTabs.tsx";
+import { LAB_SIDEBAR_PANELS, useLabLayoutPrefs } from "./trading/lab-layout.ts";
 import {
   applyLayoutAction,
   dispatchLayoutAction,
@@ -376,6 +377,7 @@ export function TradingPage() {
   );
   /** 61.2 `ui.zen`: hide every panel without touching the saved layout. */
   const [zen, setZen] = useState(() => readPanelsCache().zen ?? false);
+  const labLayout = useLabLayoutPrefs();
   const { mode, setMode } = useWorkspaceMode();
   useEffect(() => {
     // A preview staged in one workspace must never confirm in another.
@@ -412,6 +414,20 @@ export function TradingPage() {
   const lastBarDate =
     lastLoadedBar && typeof lastLoadedBar.time === "number" && Number.isFinite(lastLoadedBar.time)
       ? replayDateForBar(lastLoadedBar.time)
+      : undefined;
+  const firstLoadedBar = (candles ?? [])[0];
+  const historyStartDate =
+    firstLoadedBar &&
+    typeof firstLoadedBar.time === "number" &&
+    Number.isFinite(firstLoadedBar.time)
+      ? replayDateForBar(firstLoadedBar.time)
+      : undefined;
+  const lastLoadedCandle = (candles ?? []).at(-1);
+  const historyEndDate =
+    lastLoadedCandle &&
+    typeof lastLoadedCandle.time === "number" &&
+    Number.isFinite(lastLoadedCandle.time)
+      ? replayDateForBar(lastLoadedCandle.time)
       : undefined;
   const workspaceStateKey = `${viewerId ?? "anon"}:${workspaceName}`;
   const [workspaceState, setWorkspaceState] = useState<{
@@ -526,7 +542,17 @@ export function TradingPage() {
     switchTerminalToLayout(target);
     setRecentLayouts(recordRecentLayout(name, viewerId, workspaceName));
   };
-  const createWorkspaceLayout = () => {
+  const createWorkspaceLayout = (preset: NewTabPreset = "single") => {
+    const shape: { count: number; tiling?: "grid" | "scroll" | "master" } =
+      preset === "two-side"
+        ? { count: 2 }
+        : preset === "two-stacked"
+          ? { count: 2, tiling: "scroll" }
+          : preset === "four"
+            ? { count: 4 }
+            : preset === "main-two"
+              ? { count: 3, tiling: "master" }
+              : { count: 1 };
     const snapshot: LayoutAction = {
       type: "activate",
       name: workspaceDoc.active,
@@ -545,6 +571,7 @@ export function TradingPage() {
         name,
         symbol: selectedSymbol,
         timeframe,
+        ...shape,
       });
       setWorkspaceDoc(next);
       persistLocalWorkspace(next);
@@ -558,6 +585,7 @@ export function TradingPage() {
       name,
       symbol: selectedSymbol,
       timeframe,
+      ...shape,
     });
     setRecentLayouts(recordRecentLayout(name, viewerId, workspaceName));
   };
@@ -590,8 +618,9 @@ export function TradingPage() {
     activeLayout: workspaceDoc.active,
     recentLayouts,
     onSelectLayout: activateWorkspaceLayout,
-    onNewLayout: createWorkspaceLayout,
-    onNewTab: createWorkspaceLayout,
+    onNewLayout: () => createWorkspaceLayout(),
+    onNewTab: () => createWorkspaceLayout(),
+    onNewLayoutChoice: createWorkspaceLayout,
   };
   const pickPanel = (panel: RightPanelTab) => {
     setRightPanel(panel);
@@ -796,9 +825,28 @@ export function TradingPage() {
   const ticks = useTradingStore((s) => s.ticks);
 
   // One prop bag feeds both toolbar rows so the two never drift apart.
+  const openNotifications = () => {
+    if (mode === "lab") window.dispatchEvent(new Event("oc-lab-open-alerts"));
+    else pickPanel("alerts");
+  };
   const toolbarProps: ChartToolbarProps = {
     selectedSymbol,
     onOpenSearch: openSearch,
+    onOpenNotifications: openNotifications,
+    labSidebar:
+      mode === "lab"
+        ? {
+            panels: labLayout.panelOrder.map((id) => ({
+              id,
+              label: LAB_SIDEBAR_PANELS.find((panel) => panel.id === id)?.label ?? id,
+              visible: labLayout.visiblePanels.includes(id),
+            })),
+            hidden: labLayout.sidebarWidth <= 0,
+            onTogglePanel: labLayout.togglePanel,
+            onMovePanel: labLayout.movePanel,
+            onToggleSidebar: labLayout.toggleSidebar,
+          }
+        : undefined,
     symbols,
     onSymbolChange: setSelectedSymbol,
     timeframe,
@@ -882,7 +930,6 @@ export function TradingPage() {
             <TopBar
               modeSwitcher={modeSwitcher}
               onOpenSearch={openSearch}
-              onOpenNotifications={() => pickPanel("alerts")}
               onOpenSettings={setSettingsSection}
               {...workspaceBar}
             >
@@ -893,66 +940,87 @@ export function TradingPage() {
         <div className="min-h-0 flex-1 overflow-hidden" data-testid={`workspace-${mode}`}>
           {mode === "lab" ? (
             import.meta.env.VITE_OCD === "1" ? (
-              <div className="flex h-full min-h-0 min-w-0">
-                <div className="relative min-h-0 min-w-0 flex-1">
-                  <ChartGrid
-                    workspace="lab"
-                    defaultSymbol={workspaceSeed}
-                    candles={replayCandles ?? candles ?? []}
-                    selectedSymbol={selectedSymbol}
-                    timeframe={timeframe}
-                    isDark={isDark}
-                    chromeHidden={false}
-                    activeIndicators={activeIndicators}
+              <>
+                <Suspense fallback={<PanelSkeleton />}>
+                  <LabPanel
+                    key={viewerId ?? "anon"}
+                    symbol={selectedSymbol}
+                    lastBarDate={lastBarDate}
+                    historyStartDate={historyStartDate}
+                    historyEndDate={historyEndDate}
+                    onSelectedChange={setLabAccountId}
+                    layout={labLayout}
                     drawingTool={drawingTool}
-                    drawings={drawings}
-                    onAddDrawing={addDrawing}
-                    onUpdateDrawing={updateDrawing}
-                    onUpdateDrawings={updateDrawings}
-                    onRemoveDrawing={removeDrawing}
-                    onRemoveDrawings={removeDrawings}
-                    onDrawingComplete={() => setDrawingTool("none")}
-                    onDrawingToolSelect={setDrawingTool}
-                    onUndoDrawing={undoDrawing}
-                    onRedoDrawing={redoDrawing}
-                    magnetMode={chartPrefs.magnetMode}
-                    stayInDrawingMode={chartPrefs.stayInDrawingMode}
-                    positions={[]}
-                    orders={[]}
-                    tick={replayCandles ? undefined : tick}
-                    liveCandle={replayCandles ? undefined : liveCandle}
-                    pipDigits={pipDigits}
-                    symbolInfo={symbolInfo}
-                    replayTradeEvents={replayTradeEvents}
-                    isReplaying={isReplaying}
-                    activePlugins={activePlugins}
-                    onTogglePlugin={handleTogglePlugin}
-                    accountEquity={0}
-                    accountId={null}
-                    labAccountId={labAccountId}
-                    labWorkspace
-                    onClearDrawings={clearDrawings}
-                    onClearIndicators={handleClearIndicators}
-                    onUpdateIndicator={updateIndicator}
-                    onRemoveIndicator={removeIndicator}
-                    onAddIndicator={addIndicator}
-                    onDuplicateIndicator={duplicateIndicator}
-                    onReorderIndicator={reorderIndicator}
-                    indicatorSettingsUid={indicatorSettingsUid}
-                    onOpenIndicatorSettings={setIndicatorSettingsUid}
-                    onCloseIndicatorSettings={() => setIndicatorSettingsUid(null)}
+                    onDrawingTool={setDrawingTool}
+                    alerts={collectAlerts(activeIndicators, alertLog, selectedSymbol)}
+                    onEditAlert={(row) => {
+                      if (row.instanceUid) setEditingAlert({ uid: row.instanceUid, id: row.id });
+                    }}
+                    onDeleteAlert={(row) => {
+                      const instance = activeIndicators.find((i) => i.uid === row.instanceUid);
+                      if (!instance) return;
+                      updateIndicator(instance.uid, { alerts: withoutAlert(instance, row.id) });
+                    }}
+                    onUndoAlert={(row) => {
+                      const instance = activeIndicators.find((i) => i.uid === row.instanceUid);
+                      if (!instance || !row.alert) return;
+                      updateIndicator(instance.uid, {
+                        alerts: [...(instance.alerts ?? []), row.alert],
+                      });
+                    }}
+                    onOpenAlertSettings={() => window.dispatchEvent(new Event(OPEN_CHART_SETTINGS))}
+                    chart={
+                      <ChartGrid
+                        workspace="lab"
+                        defaultSymbol={workspaceSeed}
+                        candles={replayCandles ?? candles ?? []}
+                        selectedSymbol={selectedSymbol}
+                        timeframe={timeframe}
+                        isDark={isDark}
+                        chromeHidden={false}
+                        activeIndicators={activeIndicators}
+                        drawingTool={drawingTool}
+                        drawings={drawings}
+                        onAddDrawing={addDrawing}
+                        onUpdateDrawing={updateDrawing}
+                        onUpdateDrawings={updateDrawings}
+                        onRemoveDrawing={removeDrawing}
+                        onRemoveDrawings={removeDrawings}
+                        onDrawingComplete={() => setDrawingTool("none")}
+                        onDrawingToolSelect={setDrawingTool}
+                        onUndoDrawing={undoDrawing}
+                        onRedoDrawing={redoDrawing}
+                        magnetMode={chartPrefs.magnetMode}
+                        stayInDrawingMode={chartPrefs.stayInDrawingMode}
+                        positions={[]}
+                        orders={[]}
+                        tick={replayCandles ? undefined : tick}
+                        liveCandle={replayCandles ? undefined : liveCandle}
+                        pipDigits={pipDigits}
+                        symbolInfo={symbolInfo}
+                        replayTradeEvents={replayTradeEvents}
+                        isReplaying={isReplaying}
+                        activePlugins={activePlugins}
+                        onTogglePlugin={handleTogglePlugin}
+                        accountEquity={0}
+                        accountId={null}
+                        labAccountId={labAccountId}
+                        labWorkspace
+                        showDrawingRail={false}
+                        onClearDrawings={clearDrawings}
+                        onClearIndicators={handleClearIndicators}
+                        onUpdateIndicator={updateIndicator}
+                        onRemoveIndicator={removeIndicator}
+                        onAddIndicator={addIndicator}
+                        onDuplicateIndicator={duplicateIndicator}
+                        onReorderIndicator={reorderIndicator}
+                        indicatorSettingsUid={indicatorSettingsUid}
+                        onOpenIndicatorSettings={setIndicatorSettingsUid}
+                        onCloseIndicatorSettings={() => setIndicatorSettingsUid(null)}
+                      />
+                    }
                   />
-                </div>
-                <div className="min-h-0 w-[520px] max-w-[55%] shrink-0 overflow-hidden border-l border-outline">
-                  <Suspense fallback={<PanelSkeleton />}>
-                    <LabPanel
-                      key={viewerId ?? "anon"}
-                      symbol={selectedSymbol}
-                      lastBarDate={lastBarDate}
-                      onSelectedChange={setLabAccountId}
-                    />
-                  </Suspense>
-                </div>
+                </Suspense>
                 <LabPositionTradeController
                   accountId={labAccountId}
                   symbol={selectedSymbol}
@@ -961,7 +1029,7 @@ export function TradingPage() {
                   drawings={drawings}
                   onUpdateDrawing={updateDrawing}
                 />
-              </div>
+              </>
             ) : (
               <p role="status" className="p-3 text-xs text-muted-foreground">
                 Lab requires the ocd server.
@@ -1042,7 +1110,6 @@ export function TradingPage() {
           <TopBar
             modeSwitcher={modeSwitcher}
             onOpenSearch={openSearch}
-            onOpenNotifications={() => pickPanel("alerts")}
             onOpenSettings={setSettingsSection}
             {...workspaceBar}
           >

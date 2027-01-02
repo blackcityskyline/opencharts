@@ -101,6 +101,10 @@ fn seconds(granularity: &str) -> i64 {
     }
 }
 
+/// The fixture's earliest stored minute (2023-11-14 22:13:20 UTC): dates
+/// before it have no history, so the e2e run can exercise "too little history".
+const HISTORY_START: i64 = 1_700_000_000;
+
 /// Bars in `[from, to]`, aligned to the timeframe, oldest first. With no
 /// bounds it ends now; a page backwards asks for both, and the count caps at
 /// what the real adapter allows.
@@ -116,13 +120,17 @@ fn bars(request: &CandleRequest) -> Vec<Candle> {
         .unwrap_or(now)
         .div_euclid(step)
         * step;
+    let floor = HISTORY_START.div_euclid(step) * step;
+    let mut out = Vec::new();
+    if to < floor {
+        return out;
+    }
     let limit = request.limit.unwrap_or(500).clamp(1, 5_000) as i64;
     let from = match request.from_ms {
         Some(ms) => ms.div_euclid(1_000).div_euclid(step) * step,
         None => to - (limit - 1) * step,
     };
-    let first = from.max(to - (limit - 1) * step);
-    let mut out = Vec::new();
+    let first = from.max(to - (limit - 1) * step).max(floor);
     let mut previous = close_at(&request.instrument, first / step - 1);
     for bar in (first..=to).step_by(step as usize) {
         let close = close_at(&request.instrument, bar / step);

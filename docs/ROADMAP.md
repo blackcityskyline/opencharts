@@ -4178,14 +4178,14 @@ first and does only what is missing; what already works is not rewritten. Blocks
 `docs/PIPELINE.md` (area tests per step, full gate once per block). Reviewer only where a step says so. Screenshots at
 1360×760 and 1920×1080 named in the report.
 
-- [ ] **81.1** Frame and resizing. Row 1 and row 2 as in 9.1 (mode dropdown first, "+" opens the layout choice, symbol
+- [x] **81.1** Frame and resizing. Row 1 and row 2 as in 9.1 (mode dropdown first, "+" opens the layout choice, symbol
   button, bell in row 2, **Sidebar ▾** panels dropdown); pinned and floating drawing rail and replay bar (9.2); one right
   sidebar with the configurable panels and the lab account dropdown, no table inside (9.3); resize cursors and drag on the
   sidebar and bottom-panel edges, collapse to zero, double click, sizes remembered (9.4). The Lab's second sidebar column
   is deleted with everything that becomes unused. e2e: unpin the rail and the replay bar and reload (still unpinned); toggle
   a panel in the dropdown and it appears and disappears; drag the edge to collapse and reopen; "+" lets you pick a layout
   and opens a tab with it. — `refactor(ui): lab frame, pins, panels dropdown, resizable edges`
-- [ ] **81.2** Replay bar and first view. Split **Random day** button with settings (9.7) working on the stored history
+- [x] **81.2** Replay bar and first view. Split **Random day** button with settings (9.7) working on the stored history
   (the random pick is seeded in tests); replay starts with at least 300 bars left of the cursor at the normal bar width and
   says when the provider has fewer; the cursor, the session jump and the date field agree with each other. e2e: set "start at
   London open, weekdays only", press Random day twice, the cursor lands on a weekday at 08:00 Europe/London (winter and

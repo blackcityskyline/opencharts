@@ -1,5 +1,6 @@
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { api } from "@/services/api";
 
 vi.mock("@/services/queries", () => ({
   useReplaySession: () => ({
@@ -46,6 +47,7 @@ const SYMBOL = {
 
 describe("replay bucket anchor (56.4a)", () => {
   beforeEach(() => {
+    vi.spyOn(api, "getCandles").mockResolvedValue([]);
     act(() => {
       useTradingStore.setState({
         isReplaying: true,
@@ -58,6 +60,7 @@ describe("replay bucket anchor (56.4a)", () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     act(() => {
       useTradingStore.setState({
         isReplaying: false,
@@ -67,12 +70,16 @@ describe("replay bucket anchor (56.4a)", () => {
     });
   });
 
-  it("uses the symbol spec anchor and allows a per-run override", () => {
+  it("uses the symbol spec anchor and allows a per-run override", async () => {
     const derived = renderHook(() => useReplayChartData("acc1", "1d"));
-    expect(derived.result.current.replayCandles?.[0]?.time).toBe(1_793_656_800);
+    await waitFor(() =>
+      expect(derived.result.current.replayCandles?.[0]?.time).toBe(1_793_656_800),
+    );
     derived.unmount();
 
     const override = renderHook(() => useReplayChartData("acc1", "1d", "futures_day"));
-    expect(override.result.current.replayCandles?.[0]?.time).toBe(1_793_660_400);
+    await waitFor(() =>
+      expect(override.result.current.replayCandles?.[0]?.time).toBe(1_793_660_400),
+    );
   });
 });

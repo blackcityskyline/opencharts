@@ -415,7 +415,13 @@ export const api = {
   // adapter rather than needing one of its own.
   replayGetSession: (accountId: string, sessionDate: string, symbol?: string) =>
     replay.getSession(sessionDate, symbol, accountId),
-  replayStart: async (accountId: string, sessionDate: string, speed = 1, symbol?: string) => {
+  replayStart: async (
+    accountId: string,
+    sessionDate: string,
+    speed = 1,
+    symbol?: string,
+    cursorTimestamp?: number,
+  ) => {
     let serverId: string | null = null;
     if (import.meta.env.VITE_OCD === "1" && accountId) {
       const created = await replayApi.create(
@@ -423,12 +429,21 @@ export const api = {
           accountId,
           ...(symbol ? { symbol } : {}),
           sessionDate,
+          ...(cursorTimestamp != null && Number.isFinite(cursorTimestamp)
+            ? { cursorTimestamp }
+            : {}),
         },
         ocdBaseUrl(),
       );
       serverId = created.id;
     }
-    const started = await replay.start(sessionDate, speed, symbol, accountId);
+    const started = await replay.start(
+      sessionDate,
+      speed,
+      symbol,
+      accountId,
+      cursorTimestamp,
+    );
     if (serverId) replay.setServerSessionId(serverId);
     return started;
   },

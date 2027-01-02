@@ -59,6 +59,34 @@ async fn backup_command() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// `OCD_DB`, the live database path (the box and tests set it).
+fn database_from_env() -> String {
+    std::env::var("OCD_DB")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "/data/ocd.sqlite".to_owned())
+}
+
+/// The live database path, refusing a missing file (deploy smoke users and
+/// repairs never create a fresh database by accident).
+fn existing_database() -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
+    let db = database_from_env();
+    let path = std::path::PathBuf::from(&db);
+    if !path.exists() {
+        return Err(format!("database `{db}` does not exist").into());
+    }
+    Ok(path)
+}
+
+/// One positional name argument (`user-create`, `user-delete`).
+fn single_name_arg(usage: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    match args.as_slice() {
+        [name] if !name.is_empty() && !name.starts_with('-') => Ok(name.clone()),
+        _ => Err(usage.into()),
+    }
+}
+
 /// `ocd reset-pin [user]` (74.7): clear the owner's PIN, unlock tokens and
 /// failed-PIN counter, and revoke money-right agent tokens. Needs only the
 /// database, not `OCD_PASSWORD` or the network.
@@ -69,15 +97,8 @@ async fn reset_pin_command() -> Result<(), Box<dyn std::error::Error>> {
         [name] if !name.starts_with('-') => name.clone(),
         _ => return Err("usage: ocd reset-pin [user]".into()),
     };
-    let db = std::env::var("OCD_DB")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "/data/ocd.sqlite".to_owned());
-    let path = std::path::Path::new(&db);
-    if !path.exists() {
-        return Err(format!("database `{db}` does not exist").into());
-    }
-    let pools = db::open(path).await?;
+    let path = existing_database()?;
+    let pools = db::open(&path).await?;
     let user_id = ocd::users::owner_id_by_name(&pools.write, &name)
         .await?
         .ok_or_else(|| format!("no enabled user `{name}`"))?;
@@ -89,10 +110,7 @@ async fn reset_pin_command() -> Result<(), Box<dyn std::error::Error>> {
 /// `ocd schema-status`: read the live database's migration version against the
 /// embedded migrations without migrating it. Used by deploy.sh before rollout.
 async fn schema_status_command() -> Result<(), Box<dyn std::error::Error>> {
-    let db = std::env::var("OCD_DB")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "/data/ocd.sqlite".to_owned());
+    let db = database_from_env();
     let status = ocd::migration_check::schema_status(std::path::Path::new(&db)).await?;
     println!(
         "schema-status: exists={} current={} head={} pending={}",
@@ -107,26 +125,15 @@ async fn schema_status_command() -> Result<(), Box<dyn std::error::Error>> {
 /// `ocd user-create <name>`: add a non-owner user for deploy smoke runs. The
 /// password is read from stdin so it never appears in a process argument.
 async fn user_create_command() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<String> = std::env::args().skip(2).collect();
-    let name = match args.as_slice() {
-        [name] if !name.is_empty() && !name.starts_with('-') => name.clone(),
-        _ => return Err("usage: ocd user-create <name> (password on stdin)".into()),
-    };
-    let db = std::env::var("OCD_DB")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "/data/ocd.sqlite".to_owned());
-    let path = std::path::Path::new(&db);
-    if !path.exists() {
-        return Err(format!("database `{db}` does not exist").into());
-    }
+    let name = single_name_arg("usage: ocd user-create <name> (password on stdin)")?;
+    let path = existing_database()?;
     let mut password = String::new();
     std::io::Read::read_to_string(&mut std::io::stdin(), &mut password)?;
     let password = password.trim_end_matches(['\r', '\n']);
     if password.is_empty() {
         return Err("empty password on stdin".into());
     }
-    let pools = db::open(path).await?;
+    let pools = db::open(&path).await?;
     let id = ocd::users::create_user(&pools.write, &name, password).await?;
     println!("user-create: ok user={name} id={id}");
     Ok(())
@@ -134,20 +141,9 @@ async fn user_create_command() -> Result<(), Box<dyn std::error::Error>> {
 
 /// `ocd user-delete <name>`: remove a temporary smoke user and all its rows.
 async fn user_delete_command() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<String> = std::env::args().skip(2).collect();
-    let name = match args.as_slice() {
-        [name] if !name.is_empty() && !name.starts_with('-') => name.clone(),
-        _ => return Err("usage: ocd user-delete <name>".into()),
-    };
-    let db = std::env::var("OCD_DB")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "/data/ocd.sqlite".to_owned());
-    let path = std::path::Path::new(&db);
-    if !path.exists() {
-        return Err(format!("database `{db}` does not exist").into());
-    }
-    let pools = db::open(path).await?;
+    let name = single_name_arg("usage: ocd user-delete <name>")?;
+    let path = existing_database()?;
+    let pools = db::open(&path).await?;
     let rows = ocd::users::delete_user(&pools.write, &name).await?;
     println!("user-delete: ok user={name} rows={rows}");
     Ok(())

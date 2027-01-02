@@ -301,6 +301,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+async function openManage() {
+  await userEvent.click(await screen.findByRole("button", { name: "Manage accounts…" }));
+  return screen.getByRole("dialog", { name: "Manage lab accounts" });
+}
+
+async function clickLabTab(name: string) {
+  await userEvent.click(screen.getByRole("tab", { name }));
+}
+
 it("says so when the lab has no account yet", async () => {
   install({ rows: [] });
   render(<LabPanel baseUrl="http://ocd.test" />);
@@ -403,14 +412,20 @@ it("shows the account, its curve, drawdown, stats and the swap note", async () =
   }, detailGate);
   const { container } = render(<LabPanel baseUrl="http://ocd.test" />);
 
+  await screen.findByLabelText("Lab account selector");
+  const manage = await openManage();
   const list = await screen.findByRole("list", { name: "Lab accounts" });
   expect(await within(list).findByText("London breakout")).toBeInTheDocument();
   expect(within(list).getByText("DD $90.00")).toBeInTheDocument();
   releaseDetail();
+  await userEvent.click(
+    within(manage).getByRole("button", { name: "Close account manager" }),
+  );
   const table = await screen.findByRole("table", { name: "Open positions" });
   expect(await within(table).findByText("EURUSD")).toBeInTheDocument();
+  await clickLabTab("Statistics");
   // 52.7: a result must never read as swap-inclusive.
-  expect(screen.getByText("swap: not charged")).toBeInTheDocument();
+  expect(await screen.findByText("swap: not charged")).toBeInTheDocument();
   // 70.16: the card names every cost feature that is on.
   const features = container.querySelector("[data-cost-features]")!;
   expect(features).toHaveTextContent("conversion: live cross");
@@ -418,22 +433,27 @@ it("shows the account, its curve, drawdown, stats and the swap note", async () =
   expect(features).toHaveTextContent("unpriced: EURGBP");
   const curve = screen.getByLabelText("Equity curve");
   expect(curve.querySelector("polyline")?.getAttribute("points")).toMatch(/\d/);
-  await waitFor(() => expect(screen.getByText("66.7%")).toBeInTheDocument());
+  await waitFor(() =>
+    expect(screen.getAllByText("66.7%").length).toBeGreaterThan(0),
+  );
 });
 
 it("updates live when a fill lands for an account on screen", async () => {
   const rows: Row[] = [{ equity: 10_000, account: account("a1", "London breakout") }];
   install({ rows });
   render(<LabPanel baseUrl="http://ocd.test" />);
-  const list = await screen.findByRole("list", { name: "Lab accounts" });
-  expect(await within(list).findByText("$10000.00")).toBeInTheDocument();
+  await waitFor(() =>
+    expect(screen.getByTestId("lab-summary")).toHaveTextContent("$10000.00"),
+  );
 
   rows[0]!.equity = 10_090;
   act(() => {
     for (const listener of trades) listener({ account: "a1" });
   });
 
-  await waitFor(() => expect(within(list).getByText("$10090.00")).toBeInTheDocument());
+  await waitFor(() =>
+    expect(screen.getByTestId("lab-summary")).toHaveTextContent("$10090.00"),
+  );
 });
 
 it("compares two accounts on one curve normalized to their starting equity", async () => {
@@ -460,6 +480,7 @@ it("compares two accounts on one curve normalized to their starting equity", asy
   });
   render(<LabPanel baseUrl="http://ocd.test" />);
 
+  await openManage();
   await userEvent.click(await screen.findByLabelText("Compare First"));
   await userEvent.click(screen.getByLabelText("Compare Second"));
 
@@ -481,8 +502,9 @@ it("keeps a finished account in History, read-only, and clones the settings", as
     ],
   });
   render(<LabPanel baseUrl="http://ocd.test" />);
+  await openManage();
 
-  expect(await screen.findByText("History")).toBeInTheDocument();
+  expect(await within(screen.getByRole("dialog", { name: "Manage lab accounts" })).findByText("History")).toBeInTheDocument();
   expect(
     await within(screen.getByRole("list", { name: "Lab accounts" })).findByText("Second"),
   ).toBeInTheDocument();
@@ -515,6 +537,7 @@ it("finishing asks for the note and posts it", async () => {
   const calls = install({ rows: [{ account: account("a1", "First") }] });
   render(<LabPanel baseUrl="http://ocd.test" />);
 
+  await openManage();
   await userEvent.click(await screen.findByRole("button", { name: "Finish" }));
   await userEvent.type(screen.getByLabelText("Closing note"), "the range did not hold");
   await userEvent.click(
@@ -537,8 +560,8 @@ it("remembers the selected lab account per viewer", async () => {
   ];
   const first = install({ rows });
   const view = render(<LabPanel baseUrl="http://ocd.test" />);
-  const list = await screen.findByRole("list", { name: "Lab accounts" });
-  await userEvent.click(within(list).getByText("Second"));
+  const selector = await screen.findByLabelText("Lab account selector");
+  await userEvent.selectOptions(selector, "a2");
   await waitFor(() =>
     expect(first.some((call) => call.path === "/api/lab/accounts/a2")).toBe(true),
   );
@@ -562,6 +585,30 @@ it("remembers the selected lab account per viewer", async () => {
   localStorage.clear();
 });
 
+
+it("renders the Lab bottom tabs and no table inside the sidebar", async () => {
+  const calls = install({ rows: [{ account: account("a1", "First") }] });
+  render(<LabPanel baseUrl="http://ocd.test" symbol="EURUSD" />);
+  await screen.findByLabelText("Lab account selector");
+  const sidebar = screen.getByTestId("lab-sidebar");
+  expect(sidebar.tagName).toBe("ASIDE");
+  expect(sidebar.querySelector("table")).toBeNull();
+  const tabs = within(screen.getByRole("tablist", { name: "Lab bottom tabs" }))
+    .getAllByRole("tab")
+    .map((tab) => tab.textContent);
+  expect(tabs).toEqual([
+    "Positions",
+    "Orders",
+    "History",
+    "News",
+    "Sessions",
+    "Statistics",
+    "Experiments",
+  ]);
+  await clickLabTab("Orders");
+  expect(await screen.findByRole("table", { name: "Orders" })).toBeInTheDocument();
+  expect(calls.length).toBeGreaterThan(0);
+});
 
 it("places an order into the selected lab account from its own ticket", async () => {
   const calls = install({
@@ -587,6 +634,7 @@ it("places an order into the selected lab account from its own ticket", async ()
   render(<LabPanel baseUrl="http://ocd.test" symbol="EURUSD" />);
 
   const ticket = await screen.findByRole("form", { name: "Lab order ticket" });
+  await clickLabTab("Orders");
   const orders = await screen.findByRole("table", { name: "Orders" });
   expect(within(orders).getByText("EURUSD")).toBeInTheDocument();
   expect(screen.getByLabelText("Lab account selector")).toHaveValue("a1");
@@ -630,8 +678,8 @@ it("shows a finished lab account read-only", async () => {
   render(<LabPanel baseUrl="http://ocd.test" symbol="EURUSD" />);
 
   const ticket = await screen.findByRole("form", { name: "Lab order ticket" });
+  await screen.findByText(/read-only/i);
   expect(within(ticket).getByRole("button", { name: "Place lab order" })).toBeDisabled();
-  expect(screen.getByText(/read-only/i)).toBeInTheDocument();
 });
 
 
@@ -657,6 +705,7 @@ it("lists replay sessions and discards one after confirmation", async () => {
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
   render(<LabPanel baseUrl="http://ocd.test" symbol="EURUSD" />);
 
+  await clickLabTab("Sessions");
   const section = await screen.findByRole("region", { name: "Replay sessions" });
   expect(within(section).getByText("2023-11-14")).toBeInTheDocument();
   expect(within(section).getByText(/2 trades/)).toBeInTheDocument();
@@ -693,6 +742,7 @@ it("shows the replay time and session on a lab trade", async () => {
     ],
   });
   render(<LabPanel baseUrl="http://ocd.test" symbol="EURUSD" />);
+  await clickLabTab("History");
   const history = await screen.findByRole("table", { name: "Lab history" });
   expect(within(history).getByText(/session-abc/)).toBeInTheDocument();
   expect(within(history).getAllByText(/2023-11-14/).length).toBeGreaterThan(0);
@@ -712,11 +762,13 @@ it("shows the ledger headline numbers, edits tags and keeps dated notes", async 
   const calls = install(current);
   render(<LabPanel baseUrl="http://ocd.test" symbol="EURUSD" />);
 
-  expect(await screen.findByText("P&L")).toBeInTheDocument();
+  await screen.findByTestId("lab-summary");
+  expect(screen.getByText("P&L")).toBeInTheDocument();
   expect(screen.getAllByText("Trades").length).toBeGreaterThan(0);
-  expect(screen.getByText("66.7%")).toBeInTheDocument();
-  expect(screen.getByText("$20.00")).toBeInTheDocument();
   expect(screen.getByText(/Avg R/)).toBeInTheDocument();
+  await clickLabTab("Statistics");
+  expect(screen.getAllByText("66.7%").length).toBeGreaterThan(0);
+  expect(screen.getAllByText("$20.00").length).toBeGreaterThan(0);
 
   const tagInput = screen.getByLabelText("Add account tag");
   await userEvent.type(tagInput, "swing{enter}");
@@ -768,6 +820,7 @@ it("reloads trades when a replay reveals bars that close a position", async () =
   };
   install(current);
   render(<LabPanel baseUrl="http://ocd.test" symbol="EURUSD" />);
+  await clickLabTab("History");
   const history = await screen.findByRole("table", { name: "Lab history" });
   expect(within(history).queryByText("1.50")).toBeNull();
 
@@ -812,6 +865,7 @@ it("a click on a trade tells the chart which ledger trade to show", async () => 
   const heard = vi.fn();
   window.addEventListener("oc-lab-trade", heard);
   render(<LabPanel baseUrl="http://ocd.test" symbol="EURUSD" />);
+  await clickLabTab("History");
   const history = await screen.findByRole("table", { name: "Lab history" });
   await userEvent.click(within(history).getByText("EURUSD"));
   expect(heard).toHaveBeenCalledTimes(1);

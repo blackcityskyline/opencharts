@@ -16,6 +16,7 @@ import {
   MoveUpRight,
   MoveVertical,
   PenTool,
+  Pin,
   Rows3,
   Ruler,
   Spline,
@@ -199,9 +200,14 @@ function RailGroup({
 export function DrawingToolRail({
   drawingTool,
   onDrawingTool,
+  pinned = false,
+  onTogglePinned,
 }: {
   drawingTool: DrawingTool;
   onDrawingTool: (t: DrawingTool) => void;
+  /** 81.1: docked at the stage edge instead of floating over the chart. */
+  pinned?: boolean;
+  onTogglePinned?: () => void;
 }) {
   const [openGroup, setOpenGroup] = useState<string | null>(null);
   const [hidden, setHidden] = useState(false);
@@ -280,23 +286,35 @@ export function DrawingToolRail({
     );
   }
 
-  const vertical = orientation === "left";
+  const vertical = pinned || orientation === "left";
   return (
     <div
       ref={ref}
-      style={drag.style}
+      style={pinned ? undefined : drag.style}
+      data-drawing-rail-pinned={pinned ? "true" : "false"}
       className={cn(
-        "absolute left-1 top-1 z-20 flex items-center gap-0.5 rounded-control bg-card/90 border border-outline p-0.5 backdrop-blur-sm",
+        "z-20 flex items-center gap-0.5 rounded-control bg-card/90 border border-outline p-0.5 backdrop-blur-sm",
         vertical ? "flex-col" : "flex-row",
+        !pinned && "absolute left-1 top-1",
       )}
     >
-      <div
-        onPointerDown={drag.onPointerDown}
-        title="Drag to move"
-        className="flex cursor-move justify-center px-0.5 py-0.5 text-muted-foreground/50 hover:text-muted-foreground"
-      >
-        <GripVertical className={cn("icon-sm", !vertical && "rotate-90")} />
-      </div>
+      {onTogglePinned && (
+        <RailButton
+          icon={Pin}
+          title={pinned ? "Unpin drawing rail" : "Pin drawing rail"}
+          active={pinned}
+          onClick={onTogglePinned}
+        />
+      )}
+      {!pinned && (
+        <div
+          onPointerDown={drag.onPointerDown}
+          title="Drag to move"
+          className="flex cursor-move justify-center px-0.5 py-0.5 text-muted-foreground/50 hover:text-muted-foreground"
+        >
+          <GripVertical className={cn("icon-sm", !vertical && "rotate-90")} />
+        </div>
+      )}
       <RailButton
         icon={MousePointer2}
         title="Cursor"
@@ -312,21 +330,23 @@ export function DrawingToolRail({
           group={g}
           face={faceOf(g)}
           activeTool={drawingTool}
-          orientation={orientation}
+          orientation={vertical ? "left" : "top"}
           open={openGroup === g.id}
           onToggle={() => setOpenGroup((o) => (o === g.id ? null : g.id))}
           onSelect={select}
         />
       ))}
       <div className={cn("border-outline", vertical ? "w-full border-t" : "h-4 border-l")} />
-      <RailButton
-        icon={vertical ? Rows3 : Columns3}
-        title={vertical ? "Dock toolbar to the top" : "Dock toolbar to the left"}
-        onClick={() => {
-          setOpenGroup(null);
-          setOrientation(vertical ? "top" : "left");
-        }}
-      />
+      {!pinned && (
+        <RailButton
+          icon={vertical ? Rows3 : Columns3}
+          title={vertical ? "Dock toolbar to the top" : "Dock toolbar to the left"}
+          onClick={() => {
+            setOpenGroup(null);
+            setOrientation(vertical ? "top" : "left");
+          }}
+        />
+      )}
       <RailButton icon={EyeOff} title="Hide toolbar" onClick={hide} />
     </div>
   );
