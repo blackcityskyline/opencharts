@@ -542,9 +542,12 @@ export function SourceDialog({
               accept=".json,.opencharts-script,application/json"
               className="hidden"
               onChange={(event) => {
-                const file = event.target.files?.[0];
-                event.target.value = "";
-                if (file) void readImportFile(file);
+                const input = event.currentTarget;
+                const file = input.files?.[0];
+                if (!file) return;
+                void readImportFile(file).finally(() => {
+                  input.value = "";
+                });
               }}
             />
           </label>

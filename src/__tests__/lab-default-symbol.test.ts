@@ -27,7 +27,7 @@ describe("80.5 lab default symbol", () => {
         sym("0001.HK", "STOCKS"),
         sym("XAUUSD", "METALS"),
         sym("USDJPY", "FOREX"),
-        sym("EURUSD", "CRYPTO"),
+        sym("SOLUSD", "CRYPTO"),
       ]),
     ).toBe("USDJPY");
     expect(

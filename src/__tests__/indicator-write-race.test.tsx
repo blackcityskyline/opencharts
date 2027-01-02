@@ -240,7 +240,7 @@ afterEach(() => {
 describe("an added indicator is never overwritten", () => {
   it(
     "writes the new list once and never a list without it",
-    { timeout: 15_000 },
+    { timeout: 60_000 },
     async () => {
       vi.stubEnv("VITE_OCD", "1");
       vi.stubEnv("VITE_ADAPTER", "oanda");

@@ -174,8 +174,9 @@ describe("right-panel buttons", () => {
         name: "Depth of Market",
       }),
     );
+    // The terminal owns showing the panel; picking a panel in the menu is enough.
     expect(onRightPanel).toHaveBeenCalledWith("dom");
-    expect(onToggleRightPanel).toHaveBeenCalledTimes(1);
+    expect(onToggleRightPanel).not.toHaveBeenCalled();
   });
 
   it("leaves a visible panel alone and toggles it from its own button", () => {

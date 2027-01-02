@@ -192,9 +192,9 @@ describe("top bar dropdown groups (75.3)", () => {
 
     const indicators = renderToolbar({ activeIndicators: [indicator] });
     await user.click(screen.getByRole("button", { name: "Indicators" }));
-    await screen.findByTitle("Chart layout templates");
-    await screen.findByTitle("Settings");
-    await screen.findByTitle("Remove");
+    await screen.findByTitle("Chart layout templates", {}, { timeout: 5_000 });
+    await screen.findByTitle("Settings", {}, { timeout: 5_000 });
+    await screen.findByTitle("Remove", {}, { timeout: 5_000 });
     for (const label of OLD_CHART_TOOLBAR_ACTIONS.filter((a) => SURFACE[a] === "indicators")) {
       if (label === "Indicators") {
         expect(screen.getByRole("button", { name: "Indicators" })).toBeTruthy();

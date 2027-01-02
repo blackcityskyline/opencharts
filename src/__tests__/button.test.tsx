@@ -54,7 +54,7 @@ describe("Button", () => {
   it("applies size classes", () => {
     render(<Button size="sm">Small</Button>);
     const btn = screen.getByRole("button");
-    expect(btn.className).toContain("h-7");
+    expect(btn.className).toContain("h-control-sm");
   });
 
   it("applies custom className", () => {

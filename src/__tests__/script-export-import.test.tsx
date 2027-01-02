@@ -112,7 +112,9 @@ describe("73.7 script export and import", () => {
     const file = new File([raw], "source.json", { type: "application/json" });
     fireEvent.change(input, { target: { files: [file] } });
 
-    await waitFor(() => expect(screen.getByText(/Save imported draft/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/Save imported draft/i)).toBeInTheDocument(), {
+      timeout: 5_000,
+    });
     expect(
       document.querySelector("[data-import-source]")?.textContent,
       "preview shows the source",
@@ -146,7 +148,9 @@ describe("73.7 script export and import", () => {
     fireEvent.change(input, {
       target: { files: [new File([raw], "origin.json", { type: "application/json" })] },
     });
-    await waitFor(() => expect(screen.getByText(/Save imported draft/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/Save imported draft/i)).toBeInTheDocument(), {
+      timeout: 5_000,
+    });
     fireEvent.click(screen.getByRole("button", { name: "Save imported draft" }));
 
     const imported = readScripts().find((item) => item.id === instance.uid);

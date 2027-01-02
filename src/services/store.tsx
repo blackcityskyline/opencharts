@@ -4,6 +4,7 @@ import { clampReplaySpeed } from "./replay.ts";
 import { wsClient } from "./ws.ts";
 import type { Account, Order, Position, Symbol, User } from "./schemas.ts";
 import { safeStorage } from "../lib/safe-storage.ts";
+import { defaultLabSymbol } from "../lib/default-symbol.ts";
 import { userData } from "../lib/user-data.ts";
 import { parseInterval, timeframeMeta, type Timeframe } from "../pages/trading/constants.ts";
 import { tickSizeDecimals } from "../pages/trading/utils.ts";
@@ -477,10 +478,14 @@ export const useTradingStore = create<TradingState>((set, get) => ({
     const symbols = await api.getSymbols();
     set({ symbols });
     // The default (BTCUSD) and any restored symbol may not exist for this
-    // adapter — an FX-only feed, for one. Land on a real instrument.
+    // adapter — an FX-only feed, for one. Land on a real instrument, preferring
+    // the Lab's source default rather than an arbitrary listing.
     if (symbols.length > 0 && !symbols.some((x) => x.name === get().selectedSymbol)) {
-      const pick = symbols.find((x) => x.name === "BTC") ?? symbols[0];
-      if (pick) get().setSelectedSymbol(pick.name);
+      const pick =
+        defaultLabSymbol(symbols) ??
+        symbols.find((x) => x.name === "BTC")?.name ??
+        symbols[0]?.name;
+      if (pick) get().setSelectedSymbol(pick);
     }
   },
 

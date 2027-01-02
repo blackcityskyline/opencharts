@@ -21,4 +21,11 @@ describe("replay follow chart", () => {
   it("never returns a range with nothing to show", () => {
     expect(followRange(-1, 0, 10)).toBeNull();
   });
+
+  it("keeps the cursor visible even when zoomed in tighter than the runway", () => {
+    const range = followRange(100, 40, 43)!;
+    expect(range.from).toBeLessThan(100);
+    expect(range.to).toBeGreaterThanOrEqual(100);
+    expect(range.to - range.from).toBeCloseTo(3);
+  });
 });

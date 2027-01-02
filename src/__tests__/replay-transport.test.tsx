@@ -224,6 +224,11 @@ describe("replay transport", () => {
     expect(started).toEqual([["acc-1", "2026-01-02"]]);
   });
 
+  it("waits for a chosen date or loaded bar before starting", () => {
+    const { getByLabelText } = render(<ReplayTransport accountId="acc-1" />);
+    expect((getByLabelText("Start replay") as HTMLButtonElement).disabled).toBe(true);
+  });
+
   it("prefers a chosen date over the last loaded bar", () => {
     const { getByLabelText } = render(
       <ReplayTransport accountId="acc-1" lastBarDate="2026-01-02" />,

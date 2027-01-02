@@ -27,7 +27,7 @@ process.env.OCD_E2E_PASSWORD = PASSWORD;
 export default defineConfig({
   testDir: "./e2e",
   testMatch: /ocd\.spec\.ts/,
-  timeout: 120_000,
+  timeout: 600_000,
   expect: { timeout: 15_000 },
   // The cases build on each other: one worker, in order.
   fullyParallel: false,

@@ -7,7 +7,7 @@ import {
 } from "./constants.ts";
 
 /** Which intervals get a button on the toolbar, in ladder order. */
-export const FAVORITES_KEY = "oc_favorite_timeframes";
+const FAVORITES_KEY = "oc_favorite_timeframes";
 
 /**
  * Deduplicate, drop keys that are not intervals, sort fastest first. Custom
@@ -59,7 +59,7 @@ export function toggleFavorite(
 }
 
 /** Last three used intervals shown as chips on row 2 (docs/design/SHELL.md §3). */
-export const RECENT_KEY = "oc_recent_timeframes";
+const RECENT_KEY = "oc_recent_timeframes";
 const RECENT_FALLBACK: readonly Timeframe[] = ["15m", "1h", "4h"];
 
 export function loadRecentTimeframes(): Timeframe[] {

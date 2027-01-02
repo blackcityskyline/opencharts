@@ -4,7 +4,6 @@ import {
   makeLayout,
   parseLayouts,
   renameLayout,
-  type ChartLayout,
   type StoredLayouts,
 } from "./chart-layouts.ts";
 import type { DrawingLine, Timeframe } from "./constants.ts";
@@ -107,7 +106,7 @@ export function recordRecentLayout(
 
 export const LAYOUTS_CHANGED_EVENT = "oc-layouts-changed";
 
-export interface LayoutsChangedDetail {
+interface LayoutsChangedDetail {
   workspace: string;
   store: StoredLayouts;
 }
@@ -204,7 +203,3 @@ export function dispatchLayoutAction(workspace: string, action: LayoutAction): v
   );
 }
 
-/** 80.3: run an action in this window's mounted grid, if any. */
-export const WORKSPACE_LAYOUTS_CHANGED = LAYOUTS_CHANGED_EVENT;
-
-export type WorkspaceLayout = ChartLayout;

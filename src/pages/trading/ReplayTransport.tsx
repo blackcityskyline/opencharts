@@ -246,7 +246,13 @@ function StepMenu({ value, onPick }: { value: string; onPick: (tf: string) => vo
  * Order is fixed — play/pause, step, speed, interval, date, random, exit — so
  * the controls stay where a player puts them whether replay is running or not.
  */
-export function ReplayTransport({ accountId }: { accountId: string }) {
+export function ReplayTransport({
+  accountId,
+  lastBarDate,
+}: {
+  accountId: string;
+  lastBarDate?: string;
+}) {
   const {
     isReplaying,
     replayPaused,
@@ -275,7 +281,8 @@ export function ReplayTransport({ accountId }: { accountId: string }) {
     safeSession.getItem(storageKey),
   );
   const [dateOpen, setDateOpen] = useState(false);
-  const chosenDate = replaySessionDate ?? sessionDate ?? toLocalDateString();
+  const chosenDate = replaySessionDate ?? sessionDate ?? lastBarDate ?? toLocalDateString();
+  const startDate = sessionDate ?? lastBarDate ?? null;
 
   const handleDateChange = (date: string) => {
     setSessionDate(date);
@@ -284,8 +291,8 @@ export function ReplayTransport({ accountId }: { accountId: string }) {
   };
 
   const handleStart = () => {
-    if (sessionDate == null) return;
-    startReplayOnDate(accountId, sessionDate);
+    if (startDate == null) return;
+    startReplayOnDate(accountId, startDate);
   };
   const handlePause = () => api.replayPause(accountId, chosenDate).catch(() => null);
   const handleResume = () => api.replayResume(accountId, chosenDate).catch(() => null);
@@ -330,8 +337,14 @@ export function ReplayTransport({ accountId }: { accountId: string }) {
           type="button"
           onClick={handleStart}
           aria-label="Start replay"
-          disabled={sessionDate == null}
-          title={sessionDate == null ? "Pick a start date" : "Start replay from this date"}
+          disabled={startDate == null}
+          title={
+            sessionDate != null
+              ? "Start replay from this date"
+              : lastBarDate != null
+                ? "Start replay on the last loaded bar"
+                : "Pick a start date"
+          }
           className={cn(BTN, "hover:bg-secondary hover:text-foreground")}
         >
           <Play className="icon-md fill-current" />

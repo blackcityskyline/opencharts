@@ -119,6 +119,13 @@ async function get<T>(path: string, baseUrl: string): Promise<T> {
   return (await response.json()) as T;
 }
 
+async function failure(response: Response, label: string): Promise<Error> {
+  const error = (await response.json().catch(() => null)) as
+    | { error?: { message?: string } }
+    | null;
+  return new Error(error?.error?.message ?? `ocd: ${label} → ${response.status}`);
+}
+
 async function send<T>(
   path: string,
   method: string,
@@ -131,12 +138,7 @@ async function send<T>(
     headers: body === undefined ? undefined : { "content-type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (!response.ok) {
-    const error = (await response.json().catch(() => null)) as
-      | { error?: { message?: string } }
-      | null;
-    throw new Error(error?.error?.message ?? `ocd: accounts → ${response.status}`);
-  }
+  if (!response.ok) throw await failure(response, "accounts");
   return (await response.json()) as T;
 }
 
@@ -144,7 +146,38 @@ async function post<T>(path: string, body: unknown, baseUrl: string): Promise<T>
   return send<T>(path, "POST", body, baseUrl);
 }
 
+interface LabCreateInput {
+  label: string;
+  startingBalance: number;
+  currency: string;
+  tags?: string[];
+  description?: string;
+  goal?: string;
+}
+
 export const labApi = {
+  /** 80.5: create a paper lab account from the Lab's own first-run form. */
+  create: async (input: LabCreateInput, baseUrl = ocdBaseUrl()): Promise<LabAccount> => {
+    const root = baseUrl.replace(/\/+$/, "");
+    const response = await fetch(`${root}/api/accounts`, {
+      method: "POST",
+      credentials: "include",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        label: input.label,
+        platform: "paper",
+        mode: "demo",
+        startingBalance: input.startingBalance,
+        currency: input.currency,
+        accounting: "netting",
+        tags: input.tags ?? [],
+        description: input.description ?? "",
+        goal: input.goal ?? "",
+      }),
+    });
+    if (!response.ok) throw await failure(response, "accounts");
+    return (await response.json()) as LabAccount;
+  },
   list: (baseUrl = ocdBaseUrl()) => get<LabRow[]>("accounts", baseUrl),
   get: (id: string, baseUrl = ocdBaseUrl()) =>
     get<LabDetail>(`accounts/${encodeURIComponent(id)}`, baseUrl),

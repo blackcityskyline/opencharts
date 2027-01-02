@@ -30,5 +30,8 @@ export function followRange(
 ): { from: number; to: number } | null {
   if (lastIndex < 0) return null;
   const span = Math.max(1, visibleTo - visibleFrom);
-  return { from: lastIndex + gap - span, to: lastIndex + gap };
+  // A very tight zoom can show fewer bars than the runway. Keep the cursor in
+  // view then with past bars beside it instead of scrolling it off the edge.
+  const runway = Math.min(gap, Math.max(1, span - 2));
+  return { from: lastIndex + runway - span, to: lastIndex + runway };
 }

@@ -762,7 +762,7 @@ it("shows the ledger headline numbers, edits tags and keeps dated notes", async 
 it("reloads trades when a replay reveals bars that close a position", async () => {
   cleanup();
   localStorage.clear();
-  const current = {
+  const current: { rows: Row[]; trades: Array<Record<string, unknown>> } = {
     rows: [{ account: account("a1", "First") }],
     trades: [{ ...TRADE, id: "t-open", status: "open", rMultiple: null }],
   };

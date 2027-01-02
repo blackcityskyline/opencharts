@@ -673,13 +673,13 @@ test("the shell is two compact rows at 1360x760 and 1920x1080", async ({ page })
       };
       const textOf = (element: HTMLElement) =>
         (element.innerText || element.textContent || "").replace(/\s+/g, " ").trim();
-      const buttons = Array.from(document.querySelectorAll<HTMLElement>("button")).filter(visible);
-      const longLabels = buttons
+      const topbarButtons = Array.from(
+        document.querySelectorAll<HTMLElement>('[data-testid^="topbar-row-"] button'),
+      ).filter(visible);
+      const longLabels = topbarButtons
         .map((button) => textOf(button))
         .filter((label) => label.length > 12);
-      const iconButtons = Array.from(
-        document.querySelectorAll<HTMLElement>('[data-testid^="topbar-row-"] button'),
-      ).filter((button) => visible(button) && textOf(button) === "");
+      const iconButtons = topbarButtons.filter((button) => textOf(button) === "");
       const missingTips = iconButtons
         .filter((button) => !button.getAttribute("title") || !button.getAttribute("aria-label"))
         .map((button) => button.outerHTML.slice(0, 120));
@@ -1071,7 +1071,8 @@ test("the mode switcher changes workspace, hash and survives reload", async ({ p
 });
 
 test("80.5 lab works from the first click (gate)", async ({ page }) => {
-  test.setTimeout(180_000);
+  // Cold Vite compilation plus the chart/drawing layers on first open.
+  test.setTimeout(360_000);
   await login(page);
   await switchMode(page, "Lab");
   await expect(page.getByTestId("workspace-lab")).toBeVisible({ timeout: 30_000 });
@@ -1140,14 +1141,14 @@ test("80.5 lab works from the first click (gate)", async ({ page }) => {
   await page.mouse.down();
   await page.mouse.move(x + 40, y - 50, { steps: 8 });
   await page.mouse.up();
-  const fillNow = page.getByRole("button", { name: "Fill now" });
-  await expect(fillNow).toBeVisible({ timeout: 30_000 });
-  await fillNow.click();
+  const useAsTrade = page.getByRole("button", { name: "Use as trade" });
+  await expect(useAsTrade).toBeVisible({ timeout: 30_000 });
+  await useAsTrade.click();
   await expect(
-    page.getByRole("table", { name: "Open positions" }).getByText("EURUSD"),
+    page.getByRole("table", { name: "Orders" }).getByText("EURUSD"),
   ).toBeVisible({ timeout: 30_000 });
 
-  // Move the cursor three hours on; the sine bars hit SL or TP.
+  // Move the cursor three hours on; the sine bars fill it and hit SL or TP.
   const range = replay.getByLabel("Replay position");
   await range.evaluate((element) => {
     const input = element as HTMLInputElement;
@@ -1171,7 +1172,7 @@ test("80.5 lab works from the first click (gate)", async ({ page }) => {
       },
       { timeout: 60_000 },
     )
-    .toMatch(/^[-+]?\d+\.\d{2}$/);
+    .toMatch(/^[-+]?(?!0\.00$)\d+\.\d{2}$/);
 
   // Clicking the closed trade opens it on the chart.
   await row.click();
@@ -1327,9 +1328,9 @@ test("the lab position tool opens a paper trade and stays off a broker account",
       type: "position",
       side: "long",
       color: "#089981",
-      price: 1.08,
-      stopPrice: 1.07,
-      targetPrice: 1.1,
+      price: 1.05,
+      stopPrice: 1.04,
+      targetPrice: 1.2,
       riskPct: 1,
     },
   ]);

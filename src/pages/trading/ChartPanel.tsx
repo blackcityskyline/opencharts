@@ -1742,10 +1742,14 @@ export function ChartPanel({
   const allCandles = useMemo(() => {
     // Bars loaded for a different symbol/timeframe are discarded during render,
     // so a view switch can never mix stale out-of-range candles into the chart.
+    // Replay has its own session slice; live scroll-extended bars must not leak
+    // into it or the chart shows another month instead of the replayed day.
     const extra =
-      historicalExtra.view === `${selectedSymbol}:${timeframe}` ? historicalExtra.bars : [];
+      !isReplaying && historicalExtra.view === `${selectedSymbol}:${timeframe}`
+        ? historicalExtra.bars
+        : [];
     return extra.length === 0 ? candles : [...extra, ...candles];
-  }, [historicalExtra, candles, selectedSymbol, timeframe]);
+  }, [historicalExtra, candles, selectedSymbol, timeframe, isReplaying]);
   const { chartData, volumeData } = useChartData(allCandles, colors);
 
   // 61.17: the optional compare instrument is fetched for the charted view
@@ -2416,13 +2420,13 @@ export function ChartPanel({
     // symbol/timeframe/theme change: the cleanup sets it to true before
     // unsubscribing so any in-flight `onLoaded` callback is silently dropped.
     let historyLoadCancelled = false;
-    const handleRangeChange = makeHistoryLoader(
+    const loadOlder = makeHistoryLoader(
       selectedSymbol,
       timeframeRef,
       candleSeriesRef,
       loadMoreRef,
       (bars) => {
-        if (historyLoadCancelled) return;
+        if (historyLoadCancelled || useTradingStore.getState().isReplaying) return;
         const view = `${selectedSymbol}:${timeframeRef.current}`;
         setHistoricalExtra((prev) =>
           prev.view === view
@@ -2431,6 +2435,10 @@ export function ChartPanel({
         );
       },
     );
+    const handleRangeChange = (range: LogicalRange | null) => {
+      if (useTradingStore.getState().isReplaying) return;
+      loadOlder(range);
+    };
     chart.timeScale().subscribeVisibleLogicalRangeChange(handleRangeChange);
 
     // Signal listener-binding hooks that a live chart instance now exists.
@@ -2701,6 +2709,10 @@ export function ChartPanel({
     setLegend(null);
   }, [selectedSymbol, timeframe]);
 
+  // Tracks the live/replay switch so the viewport resets onto the new series
+  // instead of keeping the old symbol's logical range (80.5).
+  const replayViewRef = useRef(isReplaying);
+
   // Update candle data from server (historical fetch / periodic sync)
   useEffect(() => {
     const series = candleSeriesRef.current;
@@ -2708,6 +2720,8 @@ export function ChartPanel({
     const ctx = makeRtCtx(series);
     const loadKey = `${selectedSymbol}:${timeframe}`;
     const isNewChart = lastLoadKeyRef.current !== loadKey;
+    const replayChanged = replayViewRef.current !== isReplaying;
+    replayViewRef.current = isReplaying;
 
     series.setData(chartData);
     // These two refs are bookkeeping for the lightweight-charts instance — the
@@ -2719,20 +2733,23 @@ export function ChartPanel({
     setLegend(legendFromSeries(chartData, volumeData));
 
     const buffered = latestLiveCandleRef.current;
-    if (!isNewChart) {
+    if (!isNewChart && !replayChanged) {
       // Periodic refetch — preserve viewport, re-apply latest live data.
       reapplyLive(buffered, ctx);
       return;
     }
 
+    // Entering or leaving replay swaps the whole day's series; fitting avoids
+    // keeping the live chart's logical range (and mapping clicks to another
+    // month's whitespace).
     scrollOrFit(chartRef.current, chartData.length);
     // eslint-disable-next-line react-hooks/immutability
     lastLoadKeyRef.current = loadKey;
     // eslint-disable-next-line react-hooks/immutability
     liveCandleTsRef.current = 0;
     replayBufferedLive(buffered, chartData, ctx);
-    return scheduleStaleRefetch(chartData, ctx);
-  }, [chartData, volumeData, selectedSymbol, timeframe, makeRtCtx, chartEpoch]);
+    return isNewChart ? scheduleStaleRefetch(chartData, ctx) : undefined;
+  }, [chartData, volumeData, selectedSymbol, timeframe, makeRtCtx, chartEpoch, isReplaying]);
 
   // ── Real-time candle updates ──────────────────────────
 

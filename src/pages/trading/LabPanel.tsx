@@ -32,8 +32,7 @@ import { readTraderPrefs, writeTraderPrefs } from "../../hooks/useTraderPreferen
 import { uid } from "../../lib/uid.ts";
 import { focusLabTrade } from "./lab-trade-chart.ts";
 import { LAB_POSITION_REFRESH_EVENT } from "../../lib/lab-position-trade.ts";
-import { EmptyState } from "../../components/ui/empty-state.tsx";
-import { OPEN_CHART_SETTINGS } from "./settings-event.ts";
+import { Button } from "../../components/ui/button.tsx";
 
 const LAB_VIEW_PREF = "workspace_lab_account";
 
@@ -70,10 +69,12 @@ type GroupKey = (typeof GROUPS)[number];
 export function LabPanel({
   baseUrl = ocdBaseUrl(),
   symbol,
+  lastBarDate,
   onSelectedChange,
 }: {
   baseUrl?: string;
   symbol?: string;
+  lastBarDate?: string;
   onSelectedChange?: (id: string | null) => void;
 }) {
   const userId = useAuthStore((s) => s.user?.id);
@@ -125,6 +126,14 @@ export function LabPanel({
   const [editingNote, setEditingNote] = useState<string | null>(null);
   const [editNoteBody, setEditNoteBody] = useState("");
   const [actionError, setActionError] = useState<string | null>(null);
+  // 80.5: the first-run form; defaults are filled so one click creates.
+  const [createName, setCreateName] = useState("Paper lab");
+  const [createBalance, setCreateBalance] = useState("10000");
+  const [createCurrency, setCreateCurrency] = useState("USD");
+  const [createTags, setCreateTags] = useState("");
+  const [createDescription, setCreateDescription] = useState("");
+  const [createGoal, setCreateGoal] = useState("");
+  const [createError, setCreateError] = useState<string | null>(null);
   const [tradeDetails, setTradeDetails] = useState<
     Record<string, { note: string; tags: JournalTrade["tags"] }>
   >({});
@@ -344,9 +353,13 @@ export function LabPanel({
           if (!cancelled) setSessions([]);
         });
     };
-    load();
-    const onChanged = () => load();
+    const onChanged = () => {
+      // Revealed bars can fill or close a paper trade: reload the account and
+      // its history, not just the session list.
+      setTick((value) => value + 1);
+    };
     const onPosition = () => setTick((value) => value + 1);
+    load();
     window.addEventListener("oc-replay-sessions-changed", onChanged);
     window.addEventListener(LAB_POSITION_REFRESH_EVENT, onPosition);
     return () => {
@@ -355,6 +368,70 @@ export function LabPanel({
       window.removeEventListener(LAB_POSITION_REFRESH_EVENT, onPosition);
     };
   }, [selected, baseUrl, tick]);
+
+  const createFirstAccount = async (event: FormEvent) => {
+    event.preventDefault();
+    if (busy) return;
+    const label = createName.trim();
+    const startingBalance = Number(createBalance);
+    const currency = createCurrency.trim().toUpperCase();
+    if (label === "") {
+      setCreateError("Name is required");
+      return;
+    }
+    if (!Number.isFinite(startingBalance) || startingBalance <= 0) {
+      setCreateError("Starting balance must be a positive number");
+      return;
+    }
+    if (currency === "") {
+      setCreateError("Currency is required");
+      return;
+    }
+    const tags = Array.from(
+      new Set(
+        createTags
+          .split(",")
+          .map((tag) => tag.trim())
+          .filter((tag) => tag.length > 0),
+      ),
+    );
+    setBusy(true);
+    try {
+      const created = await labApi.create(
+        {
+          label,
+          startingBalance,
+          currency,
+          tags,
+          description: createDescription.trim(),
+          goal: createGoal.trim(),
+        },
+        baseUrl,
+      );
+      setCreateError(null);
+      setSelected(created.id);
+      setRows((current) => {
+        if (current && current.some((row) => row.account.id === created.id)) return current;
+        return [
+          ...(current ?? []),
+          {
+            account: created,
+            balance: startingBalance,
+            equity: startingBalance,
+            openPositions: 0,
+            drawdown: 0,
+          },
+        ];
+      });
+      setTick((value) => value + 1);
+    } catch (problem) {
+      setCreateError(
+        problem instanceof Error ? problem.message : "the lab account could not be created",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const endSession = async (id: string) => {
     setBusy(true);
@@ -540,20 +617,86 @@ export function LabPanel({
   if (rows.length === 0) {
     return (
       <div className="flex h-full min-h-0 flex-col overflow-y-auto">
-        <EmptyState
-          className="h-auto py-6"
-          sentence="No lab accounts yet."
-          action={{
-            label: "New lab account",
-            onClick: () =>
-              window.dispatchEvent(
-                new CustomEvent(OPEN_CHART_SETTINGS, {
-                  detail: "accounts",
-                  cancelable: true,
-                }),
-              ),
-          }}
-        />
+        <div className="flex flex-col items-center gap-2 p-3 text-xs text-muted-foreground">
+          <p>No lab accounts yet.</p>
+          <form
+            aria-label="New lab account"
+            className="grid w-full max-w-md gap-2 rounded-panel border border-outline bg-card p-3 text-left"
+            onSubmit={(event) => void createFirstAccount(event)}
+          >
+            <label className="grid gap-0.5">
+              <span>Name</span>
+              <input
+                aria-label="Name"
+                value={createName}
+                onChange={(event) => setCreateName(event.target.value)}
+                className="rounded-control border border-outline bg-background px-1.5 py-1 text-foreground"
+              />
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              <label className="grid gap-0.5">
+                <span>Starting balance</span>
+                <input
+                  aria-label="Starting balance"
+                  value={createBalance}
+                  onChange={(event) => setCreateBalance(event.target.value)}
+                  inputMode="decimal"
+                  className="rounded-control border border-outline bg-background px-1.5 py-1 text-foreground"
+                />
+              </label>
+              <label className="grid gap-0.5">
+                <span>Currency</span>
+                <input
+                  aria-label="Currency"
+                  value={createCurrency}
+                  onChange={(event) => setCreateCurrency(event.target.value)}
+                  className="rounded-control border border-outline bg-background px-1.5 py-1 text-foreground"
+                />
+              </label>
+            </div>
+            <label className="grid gap-0.5">
+              <span>Tags</span>
+              <input
+                aria-label="Tags"
+                value={createTags}
+                onChange={(event) => setCreateTags(event.target.value)}
+                placeholder="swing, london"
+                className="rounded-control border border-outline bg-background px-1.5 py-1 text-foreground"
+              />
+            </label>
+            <label className="grid gap-0.5">
+              <span>Description (optional)</span>
+              <textarea
+                aria-label="Description (optional)"
+                rows={2}
+                value={createDescription}
+                onChange={(event) => setCreateDescription(event.target.value)}
+                className="rounded-control border border-outline bg-background px-1.5 py-1 text-foreground"
+              />
+            </label>
+            <label className="grid gap-0.5">
+              <span>Goal (optional)</span>
+              <textarea
+                aria-label="Goal (optional)"
+                rows={2}
+                value={createGoal}
+                onChange={(event) => setCreateGoal(event.target.value)}
+                className="rounded-control border border-outline bg-background px-1.5 py-1 text-foreground"
+              />
+            </label>
+            <p className="text-[10px] text-muted-foreground">Chart symbol: {activeSymbol}</p>
+            {createError && (
+              <p role="alert" className="text-[10px] text-red-500">
+                {createError}
+              </p>
+            )}
+            <div>
+              <Button type="submit" size="sm" disabled={busy}>
+                New lab account
+              </Button>
+            </div>
+          </form>
+        </div>
         <ExperimentsPanel baseUrl={baseUrl} />
       </div>
     );
@@ -811,7 +954,7 @@ export function LabPanel({
                 >
                   Place lab order
                 </button>
-                <span className="text-muted-foreground">{activeSymbol}</span>
+                <span className="text-muted-foreground">Chart symbol: {activeSymbol}</span>
               </div>
               {actionError && (
                 <p role="alert" className="mt-1 text-[10px] text-red-500">
@@ -826,7 +969,7 @@ export function LabPanel({
             </form>
             {detail.account.status !== "finished" && selected && (
               <section aria-label="Lab replay" className="mt-2 rounded-control border border-outline">
-                <ReplayTransport accountId={selected} />
+                <ReplayTransport accountId={selected} lastBarDate={lastBarDate} />
               </section>
             )}
             {sessions.length > 0 && (

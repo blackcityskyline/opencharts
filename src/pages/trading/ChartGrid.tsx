@@ -62,7 +62,12 @@ function settingsNamespace(workspace: string): string {
   return workspace === "trading" ? "layouts" : `layouts:${workspace}`;
 }
 
-function loadLayouts(base: ChartPanelProps, userId?: string, workspace = "trading"): StoredLayouts {
+function loadLayouts(
+  base: ChartPanelProps,
+  userId?: string,
+  workspace = "trading",
+  defaultSymbol?: string,
+): StoredLayouts {
   // 69.5: the scoped local key is the synchronous cache — the settings
   // bootstrap writes the server's document back before the grid mounts, and a
   // stale in-memory cache must never shadow a newer local write. The sync
@@ -74,7 +79,9 @@ function loadLayouts(base: ChartPanelProps, userId?: string, workspace = "tradin
   if (parsed) return parsed;
   return {
     active: DEFAULT_LAYOUT,
-    layouts: [makeLayout(DEFAULT_LAYOUT, 1, base.selectedSymbol, base.timeframe)],
+    layouts: [
+      makeLayout(DEFAULT_LAYOUT, 1, defaultSymbol || base.selectedSymbol, base.timeframe),
+    ],
   };
 }
 
@@ -85,7 +92,7 @@ function loadLayouts(base: ChartPanelProps, userId?: string, workspace = "tradin
  * them. The drawing *tool* is the terminal's, not the symbol's, so it comes
  * from the base props in both cases.
  */
-export interface CellDrawingsApi {
+interface CellDrawingsApi {
   drawings: DrawingLine[];
   drawingTool: DrawingTool;
   onAddDrawing: (d: DrawingLine) => void;
@@ -532,9 +539,11 @@ function viewOf(layout: ChartLayout, symbol: string, timeframe: Timeframe): Char
   };
 }
 
-export interface ChartGridProps extends ChartPanelProps {
+interface ChartGridProps extends ChartPanelProps {
   /** 80.3: separate saved layouts per workspace (Terminal vs Lab). */
   workspace?: string;
+  /** 80.5: symbol for a fresh Lab layout (from the connected sources). */
+  defaultSymbol?: string;
 }
 
 export function ChartGrid(props: ChartGridProps) {
@@ -549,11 +558,14 @@ export function ChartGrid(props: ChartGridProps) {
   const [scopedStore, setScopedStore] = useState<{
     userId: string | undefined;
     store: StoredLayouts;
-  }>(() => ({ userId, store: loadLayouts(props, userId, workspace) }));
+  }>(() => ({
+    userId,
+    store: loadLayouts(props, userId, workspace, props.defaultSymbol),
+  }));
   const store =
     scopedStore.userId === userId
       ? scopedStore.store
-      : loadLayouts(props, userId, workspace);
+      : loadLayouts(props, userId, workspace, props.defaultSymbol);
   const setStore = useCallback(
     (update: StoredLayouts | ((prev: StoredLayouts) => StoredLayouts)): void => {
       setScopedStore((previous) => {
@@ -561,7 +573,12 @@ export function ChartGrid(props: ChartGridProps) {
         const base =
           previous.userId === currentUser
             ? previous.store
-            : loadLayouts(propsRef.current, currentUser, workspace);
+            : loadLayouts(
+                propsRef.current,
+                currentUser,
+                workspace,
+                propsRef.current.defaultSymbol,
+              );
         const next = typeof update === "function" ? update(base) : update;
         return { userId: currentUser, store: next };
       });
@@ -572,7 +589,15 @@ export function ChartGrid(props: ChartGridProps) {
   // one the save effects persist next.
   useEffect(() => {
     if (scopedStore.userId === userId) return;
-    setScopedStore({ userId, store: loadLayouts(propsRef.current, userId, workspace) });
+    setScopedStore({
+      userId,
+      store: loadLayouts(
+        propsRef.current,
+        userId,
+        workspace,
+        propsRef.current.defaultSymbol,
+      ),
+    });
   }, [scopedStore.userId, userId, workspace]);
   const stored = store.layouts.find((entry) => entry.name === store.active) ?? store.layouts[0]!;
   const { selectedSymbol, timeframe } = props;

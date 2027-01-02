@@ -23,7 +23,7 @@ function pick(kind: StorageKind): Storage | null {
   }
 }
 
-export interface SafeStorage {
+interface SafeStorage {
   getItem(key: string): string | null;
   /** Returns false when the value could not be persisted (quota, private mode). */
   setItem(key: string, value: string): boolean;

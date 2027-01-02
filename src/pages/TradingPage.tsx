@@ -19,6 +19,8 @@ import { TradingOverlays } from "../components/trading/TradingOverlays.tsx";
 import { chartThemeFor, REPLAY_ENABLED } from "./trading/constants.ts";
 import { collectAlerts, withoutAlert } from "./trading/alerts-view.ts";
 import { toggleReplayArming } from "./trading/replay-actions.ts";
+import { replayDateForBar } from "./trading/replay-start.ts";
+import { defaultLabSymbol } from "../lib/default-symbol.ts";
 import { cancelSend } from "../lib/trade-actions.ts";
 import { WatchlistPanel } from "./trading/WatchlistPanel.tsx";
 import { PanelSkeleton } from "../components/ui/panel-skeleton.tsx";
@@ -306,6 +308,9 @@ export function TradingPage() {
     deleteJournal,
   } = useTerminal();
   const viewerId = useAuthStore((s) => s.user?.id);
+  // loadSymbols runs before the terminal mounts; prefer that list so the Lab's
+  // first-run default never waits on the query cache.
+  const storedSymbols = useTradingStore((s) => s.symbols);
   useAppAppearance();
 
   // The chart owns the surface color. A background picked in Chart Settings
@@ -396,6 +401,18 @@ export function TradingPage() {
 
   // ── 80.3: workspace tabs, saved layouts per workspace ──
   const workspaceName = mode === "lab" ? "lab" : "trading";
+  // 80.5: a fresh Lab opens on a symbol its sources actually serve, never an
+  // arbitrary listing; an explicit saved Lab layout still wins.
+  const sourceSymbols = storedSymbols.length > 0 ? storedSymbols : symbols;
+  const workspaceSeed =
+    workspaceName === "lab"
+      ? (defaultLabSymbol(sourceSymbols) ?? selectedSymbol)
+      : selectedSymbol;
+  const lastLoadedBar = (replayCandles ?? candles ?? []).at(-1);
+  const lastBarDate =
+    lastLoadedBar && typeof lastLoadedBar.time === "number" && Number.isFinite(lastLoadedBar.time)
+      ? replayDateForBar(lastLoadedBar.time)
+      : undefined;
   const workspaceStateKey = `${viewerId ?? "anon"}:${workspaceName}`;
   const [workspaceState, setWorkspaceState] = useState<{
     key: string;
@@ -403,7 +420,7 @@ export function TradingPage() {
     recent: string[];
   }>(() => ({
     key: workspaceStateKey,
-    doc: initialWorkspaceStore(viewerId, workspaceName, selectedSymbol, timeframe),
+    doc: initialWorkspaceStore(viewerId, workspaceName, workspaceSeed, timeframe),
     recent: loadRecentLayouts(viewerId, workspaceName),
   }));
   // A workspace or user switch reads that scope's saved layouts in render;
@@ -411,7 +428,7 @@ export function TradingPage() {
   const workspaceDoc =
     workspaceState.key === workspaceStateKey
       ? workspaceState.doc
-      : initialWorkspaceStore(viewerId, workspaceName, selectedSymbol, timeframe);
+      : initialWorkspaceStore(viewerId, workspaceName, workspaceSeed, timeframe);
   const recentLayouts =
     workspaceState.key === workspaceStateKey
       ? workspaceState.recent
@@ -432,7 +449,7 @@ export function TradingPage() {
       doc:
         previous.key === workspaceStateKey
           ? previous.doc
-          : initialWorkspaceStore(viewerId, workspaceName, selectedSymbol, timeframe),
+          : initialWorkspaceStore(viewerId, workspaceName, workspaceSeed, timeframe),
       recent,
     }));
   };
@@ -880,6 +897,7 @@ export function TradingPage() {
                 <div className="relative min-h-0 min-w-0 flex-1">
                   <ChartGrid
                     workspace="lab"
+                    defaultSymbol={workspaceSeed}
                     candles={replayCandles ?? candles ?? []}
                     selectedSymbol={selectedSymbol}
                     timeframe={timeframe}
@@ -930,6 +948,7 @@ export function TradingPage() {
                     <LabPanel
                       key={viewerId ?? "anon"}
                       symbol={selectedSymbol}
+                      lastBarDate={lastBarDate}
                       onSelectedChange={setLabAccountId}
                     />
                   </Suspense>
@@ -1096,7 +1115,7 @@ export function TradingPage() {
             activeAccountId != null &&
             (isReplaying || replaySetupOpen) && (
               <Suspense fallback={null}>
-                <ReplayTransport accountId={activeAccountId} />
+                <ReplayTransport accountId={activeAccountId} lastBarDate={lastBarDate} />
               </Suspense>
             )}
 

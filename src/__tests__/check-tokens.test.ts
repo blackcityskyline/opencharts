@@ -3,9 +3,13 @@
 import { describe, expect, it } from "vitest";
 
 import { scan, scanStyle, STYLE_ALLOW } from "../../scripts/check-tokens.mjs";
+import { Badge } from "../../scripts/fixtures/tokens/badge.tsx";
+import { Card } from "../../scripts/fixtures/tokens/rounded-card.tsx";
 
 describe("colour token gate (61.1)", () => {
   it("catches a component that paints its own colours", () => {
+    expect(Badge).toBeTypeOf("function");
+    expect(Card).toBeTypeOf("function");
     expect(scan(["scripts/fixtures/tokens"])).toEqual([
       { path: "scripts/fixtures/tokens/badge.tsx", line: 4, literal: "#0ecb81" },
       { path: "scripts/fixtures/tokens/badge.tsx", line: 4, literal: "#f6465d" },
