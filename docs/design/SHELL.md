@@ -95,3 +95,34 @@ no visible button label longer than 12 characters; no horizontal page overflow; 
 `aria-label`; dropdown items with a hotkey show it; the launcher opens on Ctrl+K and closes on Esc; Alerts are reachable from
 the Sidebar menu and not from Replay; controls, menus, cards and chips take their radius and outline from the central tokens (a test fails on a component that sets its own radius or border colour inside the shell) and the colour tokens are unchanged (`check:tokens`). The report names the screenshot file
 it saved and the planner looks at it.
+
+## 9. Lab layout (the chart keeps the screen)
+
+The Lab is a chart workspace first. The owner's rule: **the chart takes most of the window; the Lab adds one narrow sidebar,
+not two columns**, and everything that is a table goes to the bottom panel, as in the Terminal.
+
+1. **Chart.** At least **two thirds of the window width** (the e2e asserts the ratio, not pixels). Nothing else sits beside
+   it except one sidebar on the right and the drawing rail on the left.
+2. **One right sidebar, one column, resizable** (drag the left edge, remembered, like the order panel's). It has a header
+   with the **account dropdown** (choose a lab account, "New lab account…", "Manage accounts…") and below it collapsible
+   sections, in this order: **Order** (the lab order ticket, risk in % or money, lot from risk, Buy/Sell), **Account** (the
+   headline numbers in one compact block: balance, equity, P&L, open risk, and the account's state), **Notes** (dated
+   notes and tags, collapsed by default). There is **no account list as a column**, no statistics tables, no trades table
+   and no experiments panel in this sidebar.
+3. **Replay is a compact bar under the chart** (or the Replay dropdown of the toolbar plus a one-line transport under the
+   chart): play/pause, step, speed, the timeframe step, the date field with a calendar, the cursor time in the app time zone,
+   **End session** and **Discard session** in an overflow menu. Not a sidebar section. Replay **starts with at least 300
+   bars of history visible to the left of the cursor and the normal bar width**, never a zoomed-in handful of bars.
+4. **Bottom panel tabs for the Lab** (same bottom panel component as the Terminal): **Positions, Orders, History,
+   Sessions, Statistics, Experiments.** The trades table, the orders table, the replay sessions list, the statistics
+   (win rate, average R, expectancy, profit factor, max drawdown, by session/hour/symbol) and the experiments list live here.
+   A click on a trade in History opens it on the chart with the position tool (78.3).
+5. **The floating position-tool bar** stays near the tool, small, with "Use as trade" and "Fill now" as its main actions.
+6. **An account page** (for editing name, description, goal, tags, notes, limits, finishing the account) opens as a dialog
+   or a page from "Manage accounts…", not inside the sidebar.
+7. The top bar is the same as in the Terminal, with the Lab's own tabs.
+
+How it is checked (e2e at 1360×760 and 1920×1080): the chart's width is at least 66% of the window; the Lab has exactly one
+right sidebar and it has one column; the sidebar contains no table; the bottom panel has the six tabs; a replay started at a
+date shows at least 300 bars to the left of the cursor; the replay bar is under the chart; the screenshots are named in
+the report.

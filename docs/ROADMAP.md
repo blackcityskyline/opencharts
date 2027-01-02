@@ -4167,3 +4167,24 @@ a workspace dropdown, a panels menu, an account menu, a search launcher. Each st
   paper trade by hand → move the cursor until it hits SL or TP → the trade is in the account's history with the result in R →
   clicking it opens it on the chart. This scenario is a gate (`e2e`). Reviewer required. —
   `fix(ui): lab works from the first click`
+
+## 81. Lab layout and replay start (owner's feedback, 2027-01-02)
+
+The Lab built in 77.2 to 80.5 has all the functions but the wrong layout: two sidebar columns take half the window, the
+account list is a column, tables sit in the sidebar, and a replay starts with a handful of zoomed-in bars. The spec is
+`docs/design/SHELL.md` section 9. Each step greps current `main` first and does only what is missing. Reviewer (read-only, not
+the author) on 81.1. e2e at 1360×760 and 1920×1080, screenshots named in the report.
+
+- [ ] **81.1** Lab layout as in section 9: the chart at least two thirds of the window, one resizable right sidebar with the
+  account dropdown in its header and the sections Order, Account, Notes; the tables, statistics, sessions and experiments
+  move into the bottom panel tabs (Positions, Orders, History, Sessions, Statistics, Experiments); the replay transport
+  moves under the chart; the account page opens from "Manage accounts…". Delete the second column and every piece that
+  becomes unused. No function is lost: a table test lists every control of the old Lab and where it is now. Tests (red
+  first): the chart's width ratio, one sidebar with one column and no table inside, the six tabs, each old control
+  reachable, account switching from the dropdown, state kept per viewer. — `refactor(ui): lab layout keeps the chart large`
+- [ ] **81.2** Replay starts sensibly. A replay started at a date or at "now" shows at least 300 bars of history to the left
+  of the cursor (loaded from the history store or the provider, 78.1, and saying so when the provider has fewer), with the
+  chart's normal bar width and the time axis in the app zone; the cursor starts at the chosen moment, the bars after it are
+  hidden. Tests (red first, fake provider): a start at a date shows 300 bars before it at normal width; fewer available
+  bars say how many; the first step reveals exactly one bar; the layout of 81.1 does not shrink the chart under the limit. —
+  `fix(ui): replay starts with real history in view`
