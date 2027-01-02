@@ -686,6 +686,78 @@ test("the shell is two compact rows at 1360x760 and 1920x1080", async ({ page })
   await page.setViewportSize({ width: 1440, height: 900 });
 });
 
+test("the design language comes from central tokens and saves screenshots", async ({ page }) => {
+  test.setTimeout(360_000);
+  await login(page);
+  for (const [width, height] of [
+    [1360, 760],
+    [1920, 1080],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 60_000 });
+    const tokens = await page.evaluate(() => {
+      const style = getComputedStyle(document.documentElement);
+      return {
+        control: style.getPropertyValue("--radius-control").trim(),
+        panel: style.getPropertyValue("--radius-panel").trim(),
+        pill: style.getPropertyValue("--radius-pill").trim(),
+        outline: style.getPropertyValue("--outline").trim(),
+        border: style.getPropertyValue("--border-width").trim(),
+      };
+    });
+    expect(tokens.control).not.toBe("");
+    expect(tokens.panel).not.toBe("");
+    expect(tokens.pill).not.toBe("");
+    expect(tokens.outline).not.toBe("");
+    expect(tokens.border).not.toBe("");
+    await page.screenshot({
+      path: `docs/diagnostics/img/80.4-shell-${width}x${height}.png`,
+      fullPage: false,
+    });
+
+    const row1 = page.getByTestId("topbar-row-1");
+    await row1.getByRole("button", { name: "Account menu" }).click();
+    await page
+      .getByRole("menu", { name: "Account" })
+      .getByRole("menuitem", { name: "Account settings", exact: true })
+      .click();
+    const hub = page.getByRole("dialog", { name: "Settings" });
+    await expect(hub).toBeVisible({ timeout: 30_000 });
+    await page.screenshot({
+      path: `docs/diagnostics/img/80.4-settings-${width}x${height}.png`,
+      fullPage: false,
+    });
+    await hub.getByRole("button", { name: "Close" }).click();
+    await expect(hub).toHaveCount(0);
+
+    await switchMode(page, "Lab");
+    await expect(
+      page.getByRole("button", { name: "New lab account" }).or(page.getByLabel("Lab account selector")),
+    ).toBeVisible({ timeout: 60_000 });
+    await page.screenshot({
+      path: `docs/diagnostics/img/80.4-lab-${width}x${height}.png`,
+      fullPage: false,
+    });
+    await switchMode(page, "Trading");
+    await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 60_000 });
+
+    await row1.getByRole("button", { name: "Account menu" }).click();
+    await page
+      .getByRole("menu", { name: "Account" })
+      .getByRole("menuitem", { name: "Keyboard shortcuts", exact: true })
+      .click();
+    const hotkeys = page.getByRole("dialog", { name: "Hotkeys" });
+    await expect(hotkeys).toBeVisible({ timeout: 30_000 });
+    await page.screenshot({
+      path: `docs/diagnostics/img/80.4-dialog-${width}x${height}.png`,
+      fullPage: false,
+    });
+    await hotkeys.getByRole("button", { name: "Close hotkeys" }).click();
+    await expect(hotkeys).toHaveCount(0);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+});
+
 test("workspace tabs rename, reorder, restore and keep Lab separate", async ({ page }) => {
   test.setTimeout(360_000);
   await login(page);

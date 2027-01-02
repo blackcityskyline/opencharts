@@ -209,6 +209,7 @@ it("shows an empty state", async () => {
   render(<OcdJournalPanel baseUrl="http://ocd.test" />);
 
   expect(await screen.findByText("No trades match these filters.")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Open order ticket" })).toBeTruthy();
 });
 
 it("shows the server's error", async () => {
