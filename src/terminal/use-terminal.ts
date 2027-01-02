@@ -47,7 +47,7 @@ export interface TerminalContextValue {
 
   // Timeframe
   timeframe: Timeframe;
-  setTimeframe: (timeframe: Timeframe) => void;
+  setTimeframe: (timeframe: Timeframe, symbol?: string) => void;
 
   // Chart data
   candles: ReturnType<typeof useCandles>["data"];

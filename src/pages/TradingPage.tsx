@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { safeStorage } from "../lib/safe-storage.ts";
 import type { PlaceOrderInput } from "../services/schemas.ts";
 import { getChartPreferencesFromStorage, updateChartPreferences } from "../hooks/useChartPreferences.ts";
@@ -27,6 +27,19 @@ import { settingsSync, SETTINGS_BOOTSTRAP } from "../lib/settings-sync.ts";
 import { ListTree, X } from "lucide-react";
 import { ModeSwitcher, useWorkspaceMode } from "./trading/WorkspaceMode.tsx";
 import { TopBar } from "./trading/TopBar.tsx";
+import { WorkspaceTabs } from "./trading/WorkspaceTabs.tsx";
+import {
+  applyLayoutAction,
+  dispatchLayoutAction,
+  initialWorkspaceStore,
+  loadRecentLayouts,
+  nextLayoutName,
+  recordRecentLayout,
+  workspaceLayoutsKey,
+  LAYOUTS_CHANGED_EVENT,
+  type LayoutAction,
+} from "./trading/workspace-tabs.ts";
+import { serializeLayouts, type StoredLayouts } from "./trading/chart-layouts.ts";
 import type { SettingsSection } from "./trading/SettingsHub.tsx";
 import { LabPositionTradeController } from "./trading/LabPositionTradeController.tsx";
 
@@ -370,6 +383,189 @@ export function TradingPage() {
     (tick ? (tick.bid + tick.ask) / 2 : (candles?.at(-1)?.close ?? null));
   const modeSwitcher = <ModeSwitcher mode={mode} onChange={setMode} />;
   const openSearch = () => window.dispatchEvent(new Event("oc:open-search"));
+
+  // ── 80.3: workspace tabs, saved layouts per workspace ──
+  const workspaceName = mode === "lab" ? "lab" : "trading";
+  const workspaceStateKey = `${viewerId ?? "anon"}:${workspaceName}`;
+  const [workspaceState, setWorkspaceState] = useState<{
+    key: string;
+    doc: StoredLayouts;
+    recent: string[];
+  }>(() => ({
+    key: workspaceStateKey,
+    doc: initialWorkspaceStore(viewerId, workspaceName, selectedSymbol, timeframe),
+    recent: loadRecentLayouts(viewerId, workspaceName),
+  }));
+  // A workspace or user switch reads that scope's saved layouts in render;
+  // the first grid event then makes it the stored state.
+  const workspaceDoc =
+    workspaceState.key === workspaceStateKey
+      ? workspaceState.doc
+      : initialWorkspaceStore(viewerId, workspaceName, selectedSymbol, timeframe);
+  const recentLayouts =
+    workspaceState.key === workspaceStateKey
+      ? workspaceState.recent
+      : loadRecentLayouts(viewerId, workspaceName);
+  const setWorkspaceDoc = (doc: StoredLayouts) => {
+    setWorkspaceState((previous) => ({
+      key: workspaceStateKey,
+      doc,
+      recent:
+        previous.key === workspaceStateKey
+          ? previous.recent
+          : loadRecentLayouts(viewerId, workspaceName),
+    }));
+  };
+  const setRecentLayouts = (recent: string[]) => {
+    setWorkspaceState((previous) => ({
+      key: workspaceStateKey,
+      doc:
+        previous.key === workspaceStateKey
+          ? previous.doc
+          : initialWorkspaceStore(viewerId, workspaceName, selectedSymbol, timeframe),
+      recent,
+    }));
+  };
+  useEffect(() => {
+    const onChange = (event: Event) => {
+      const detail = (event as CustomEvent<{ workspace: string; store: StoredLayouts }>).detail;
+      if (!detail || detail.workspace !== workspaceName) return;
+      setWorkspaceState((previous) => ({
+        key: workspaceStateKey,
+        doc: detail.store,
+        recent:
+          previous.key === workspaceStateKey
+            ? previous.recent
+            : loadRecentLayouts(viewerId, workspaceName),
+      }));
+    };
+    window.addEventListener(LAYOUTS_CHANGED_EVENT, onChange);
+    return () => window.removeEventListener(LAYOUTS_CHANGED_EVENT, onChange);
+  }, [workspaceName, workspaceStateKey, viewerId]);
+  const persistLocalWorkspace = (next: StoredLayouts) => {
+    safeStorage.setItem(
+      workspaceLayoutsKey(viewerId, workspaceName),
+      serializeLayouts(next),
+    );
+  };
+  const runLayoutAction = (action: LayoutAction): StoredLayouts => {
+    const next = applyLayoutAction(workspaceDoc, action);
+    if (mode === "journal") {
+      setWorkspaceDoc(next);
+      persistLocalWorkspace(next);
+    } else {
+      dispatchLayoutAction(workspaceName, action);
+    }
+    return next;
+  };
+  const switchTerminalToLayout = (target: StoredLayouts["layouts"][number] | undefined) => {
+    if (!target) return;
+    const first = target.cells[0];
+    if (first) {
+      if (first.symbol !== selectedSymbol) setSelectedSymbol(first.symbol);
+      if (first.timeframe !== timeframe || first.symbol !== selectedSymbol) {
+        handleTimeframeChange(first.timeframe, first.symbol);
+      }
+    }
+    if (target.indicators) setIndicators(target.indicators);
+  };
+  // Restore the active tab's symbol and interval on load and when switching
+  // Terminal ↔ Lab, once per workspace view.
+  const workspaceSyncedRef = useRef<string | null>(null);
+  const switchTerminalRef = useRef(switchTerminalToLayout);
+  useEffect(() => {
+    switchTerminalRef.current = switchTerminalToLayout;
+  });
+  useEffect(() => {
+    if (workspaceSyncedRef.current === workspaceStateKey) return;
+    workspaceSyncedRef.current = workspaceStateKey;
+    switchTerminalRef.current(
+      workspaceDoc.layouts.find((layout) => layout.name === workspaceDoc.active),
+    );
+  }, [workspaceStateKey, workspaceDoc]);
+  const activateWorkspaceLayout = (name: string) => {
+    const target = workspaceDoc.layouts.find((layout) => layout.name === name);
+    if (!target) return;
+    runLayoutAction({
+      type: "activate",
+      name,
+      snapshot: {
+        symbol: selectedSymbol,
+        timeframe,
+        drawings,
+        indicators: activeIndicators,
+      },
+    });
+    switchTerminalToLayout(target);
+    setRecentLayouts(recordRecentLayout(name, viewerId, workspaceName));
+  };
+  const createWorkspaceLayout = () => {
+    const snapshot: LayoutAction = {
+      type: "activate",
+      name: workspaceDoc.active,
+      snapshot: {
+        symbol: selectedSymbol,
+        timeframe,
+        drawings,
+        indicators: activeIndicators,
+      },
+    };
+    if (mode === "journal") {
+      const withSnapshot = applyLayoutAction(workspaceDoc, snapshot);
+      const name = nextLayoutName(withSnapshot);
+      const next = applyLayoutAction(withSnapshot, {
+        type: "new",
+        name,
+        symbol: selectedSymbol,
+        timeframe,
+      });
+      setWorkspaceDoc(next);
+      persistLocalWorkspace(next);
+      setRecentLayouts(recordRecentLayout(name, viewerId, workspaceName));
+      return;
+    }
+    dispatchLayoutAction(workspaceName, snapshot);
+    const name = nextLayoutName(workspaceDoc);
+    dispatchLayoutAction(workspaceName, {
+      type: "new",
+      name,
+      symbol: selectedSymbol,
+      timeframe,
+    });
+    setRecentLayouts(recordRecentLayout(name, viewerId, workspaceName));
+  };
+  const closeWorkspaceLayout = (name: string) => {
+    const closingActive = workspaceDoc.active === name;
+    const next = runLayoutAction({ type: "close", name });
+    if (closingActive) {
+      switchTerminalToLayout(next.layouts.find((layout) => layout.name === next.active));
+    }
+  };
+  const renameWorkspaceLayout = (from: string, to: string) => {
+    runLayoutAction({ type: "rename", from, to });
+  };
+  const reorderWorkspaceLayouts = (from: number, to: number) => {
+    runLayoutAction({ type: "reorder", from, to });
+  };
+  const workspaceTabs = (
+    <WorkspaceTabs
+      layouts={workspaceDoc.layouts}
+      active={workspaceDoc.active}
+      onActivate={activateWorkspaceLayout}
+      onClose={closeWorkspaceLayout}
+      onRename={renameWorkspaceLayout}
+      onReorder={reorderWorkspaceLayouts}
+    />
+  );
+  const workspaceBar = {
+    tabs: workspaceTabs,
+    workspaceLayouts: workspaceDoc.layouts.map((layout) => layout.name),
+    activeLayout: workspaceDoc.active,
+    recentLayouts,
+    onSelectLayout: activateWorkspaceLayout,
+    onNewLayout: createWorkspaceLayout,
+    onNewTab: createWorkspaceLayout,
+  };
   const pickPanel = (panel: RightPanelTab) => {
     setRightPanel(panel);
     setShowRightPanel(true);
@@ -661,6 +857,7 @@ export function TradingPage() {
               onOpenSearch={openSearch}
               onOpenNotifications={() => pickPanel("alerts")}
               onOpenSettings={setSettingsSection}
+              {...workspaceBar}
             >
               <ChartToolbar {...toolbarProps} />
             </TopBar>
@@ -672,6 +869,7 @@ export function TradingPage() {
               <div className="flex h-full min-h-0 min-w-0">
                 <div className="relative min-h-0 min-w-0 flex-1">
                   <ChartGrid
+                    workspace="lab"
                     candles={replayCandles ?? candles ?? []}
                     selectedSymbol={selectedSymbol}
                     timeframe={timeframe}
@@ -817,6 +1015,7 @@ export function TradingPage() {
             onOpenSearch={openSearch}
             onOpenNotifications={() => pickPanel("alerts")}
             onOpenSettings={setSettingsSection}
+            {...workspaceBar}
           >
             <ChartToolbar {...toolbarProps} />
           </TopBar>
@@ -835,6 +1034,7 @@ export function TradingPage() {
           <div className="flex-1 min-h-[200px] relative">
             {/* 61.7: the grid host — one chart by default, 1..16 by command. */}
             <ChartGrid
+              workspace={workspaceName}
               candles={replayCandles ?? candles ?? []}
               selectedSymbol={selectedSymbol}
               timeframe={timeframe}

@@ -240,7 +240,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   const timeframe: Timeframe =
     timeframeBySymbol[selectedSymbol] ?? readStoredTimeframe(selectedSymbol);
   const setTimeframe = useCallback(
-    (tf: Timeframe) => {
+    (tf: Timeframe, symbol = selectedSymbol) => {
       // The picker lists every interval; a source serves a subset. Refusing
       // here covers the dropdown, the favourites row and a restored key.
       const served = hasAdapter() ? getAdapter().marketData.supportedIntervals : undefined;
@@ -248,8 +248,8 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
         toast.error("Interval unavailable", timeframeMeta(tf).label);
         return;
       }
-      setTimeframeBySymbol((prev) => ({ ...prev, [selectedSymbol]: tf }));
-      safeStorage.setItem(`tf_${selectedSymbol}`, tf);
+      setTimeframeBySymbol((prev) => ({ ...prev, [symbol]: tf }));
+      safeStorage.setItem(`tf_${symbol}`, tf);
     },
     [selectedSymbol],
   );

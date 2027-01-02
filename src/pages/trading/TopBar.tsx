@@ -1,6 +1,7 @@
 import {
   Bell,
   ChevronDown,
+  Clock,
   Code2,
   Database,
   KeyRound,
@@ -333,12 +334,27 @@ function AccountMenu({
 }
 
 function WorkspaceMenu({
+  layouts = [],
+  activeLayout,
+  recentLayouts = [],
+  onSelectLayout,
   onNewLayout,
-  onOpenLayout,
 }: {
+  layouts?: string[];
+  activeLayout?: string;
+  recentLayouts?: string[];
+  onSelectLayout?: (name: string) => void;
   onNewLayout?: () => void;
   onOpenLayout?: () => void;
 }) {
+  const [searching, setSearching] = useState(false);
+  const [query, setQuery] = useState("");
+  const normalized = query.trim().toLowerCase();
+  const matches = normalized
+    ? layouts.filter((name) => name.toLowerCase().includes(normalized))
+    : layouts;
+  // Open tabs already list every layout; Recent only adds names not shown there.
+  const recent = recentLayouts.filter((name) => !layouts.includes(name));
   return (
     <DropdownShell
       label="Workspace"
@@ -348,30 +364,121 @@ function WorkspaceMenu({
     >
       {(close) => (
         <>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              onNewLayout?.();
-              close();
-            }}
-            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-secondary"
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            <span className="flex-1">New layout</span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              onOpenLayout?.();
-              close();
-            }}
-            className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-secondary"
-          >
-            <Search className="h-3.5 w-3.5" aria-hidden="true" />
-            <span className="flex-1">Open layout</span>
-          </button>
+          {searching ? (
+            <div className="px-2 py-1.5">
+              <input
+                autoFocus
+                aria-label="Search layouts"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Search layouts"
+                className="w-full rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-primary"
+              />
+            </div>
+          ) : (
+            <>
+              <div className="px-3 pb-0.5 pt-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                Open tabs
+              </div>
+              {layouts.map((name) => (
+                <button
+                  key={name}
+                  type="button"
+                  role="menuitem"
+                  aria-current={name === activeLayout ? "true" : undefined}
+                  onClick={() => {
+                    onSelectLayout?.(name);
+                    close();
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-secondary"
+                >
+                  <Layers className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span className="flex-1 truncate">{name}</span>
+                  {name === activeLayout && (
+                    <span className="h-1.5 w-1.5 rounded-full bg-primary" aria-hidden="true" />
+                  )}
+                </button>
+              ))}
+              <div className="px-3 pb-0.5 pt-1.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                Recent
+              </div>
+              {recent.map((name) => (
+                <button
+                  key={`recent-${name}`}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onSelectLayout?.(name);
+                    close();
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-secondary"
+                >
+                  <Clock className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span className="flex-1 truncate">{name}</span>
+                </button>
+              ))}
+              <div className="my-1 border-t border-border" />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onNewLayout?.();
+                  close();
+                }}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-secondary"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span className="flex-1">New layout</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => setSearching(true)}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-secondary"
+              >
+                <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                <span className="flex-1">Open layout</span>
+              </button>
+            </>
+          )}
+          {searching && (
+            <>
+              <div className="max-h-56 overflow-y-auto">
+                {matches.length === 0 ? (
+                  <div className="px-3 py-2 text-xs text-muted-foreground">No layouts found</div>
+                ) : (
+                  matches.map((name) => (
+                    <button
+                      key={`search-${name}`}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onSelectLayout?.(name);
+                        close();
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-secondary"
+                    >
+                      <Layers className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                      <span className="flex-1 truncate">{name}</span>
+                    </button>
+                  ))
+                )}
+              </div>
+              <div className="my-1 border-t border-border" />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onNewLayout?.();
+                  close();
+                }}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-secondary"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <span className="flex-1">New layout</span>
+              </button>
+            </>
+          )}
         </>
       )}
     </DropdownShell>
@@ -389,6 +496,10 @@ export interface TopBarProps {
   onSignOut?: () => void;
   onNewLayout?: () => void;
   onOpenLayout?: () => void;
+  workspaceLayouts?: string[];
+  activeLayout?: string;
+  recentLayouts?: string[];
+  onSelectLayout?: (name: string) => void;
 }
 
 /**
@@ -407,6 +518,10 @@ export function TopBar({
   onSignOut,
   onNewLayout,
   onOpenLayout,
+  workspaceLayouts,
+  activeLayout,
+  recentLayouts,
+  onSelectLayout,
 }: TopBarProps) {
   return (
     <>
@@ -414,7 +529,14 @@ export function TopBar({
         data-testid="topbar-row-1"
         className="flex shrink-0 flex-nowrap items-center gap-1 overflow-hidden border-b border-border/40 bg-card px-2 py-1 text-xs"
       >
-        <WorkspaceMenu onNewLayout={onNewLayout} onOpenLayout={onOpenLayout} />
+        <WorkspaceMenu
+          layouts={workspaceLayouts}
+          activeLayout={activeLayout}
+          recentLayouts={recentLayouts}
+          onSelectLayout={onSelectLayout}
+          onNewLayout={onNewLayout}
+          onOpenLayout={onOpenLayout}
+        />
         <div
           data-testid="workspace-tabs"
           className="flex min-w-0 shrink items-center gap-1 overflow-hidden"

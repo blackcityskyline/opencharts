@@ -40,6 +40,12 @@ import {
 } from "./chart-layouts.ts";
 import { TIMEFRAMES, type DrawingLine, type DrawingTool, type Timeframe } from "./constants.ts";
 import { getPipDigits } from "./utils.ts";
+import {
+  applyLayoutAction,
+  dispatchLayoutsChanged,
+  LAYOUT_ACTION_EVENT,
+  type LayoutActionDetail,
+} from "./workspace-tabs.ts";
 
 /**
  * The chart host (ROADMAP 61.7): 1 to 16 charts in a grid, each with its own
@@ -52,14 +58,18 @@ import { getPipDigits } from "./utils.ts";
 
 const DEFAULT_LAYOUT = "default";
 
-function loadLayouts(base: ChartPanelProps, userId?: string): StoredLayouts {
+function settingsNamespace(workspace: string): string {
+  return workspace === "trading" ? "layouts" : `layouts:${workspace}`;
+}
+
+function loadLayouts(base: ChartPanelProps, userId?: string, workspace = "trading"): StoredLayouts {
   // 69.5: the scoped local key is the synchronous cache — the settings
   // bootstrap writes the server's document back before the grid mounts, and a
   // stale in-memory cache must never shadow a newer local write. The sync
   // cache stands in only when the local cache has nothing.
-  const local = parseLayouts(safeStorage.getItem(layoutsStorageKey(userId)));
+  const local = parseLayouts(safeStorage.getItem(layoutsStorageKey(userId, workspace)));
   if (local) return local;
-  const synced = settingsSync.cached("layouts")?.doc;
+  const synced = settingsSync.cached(settingsNamespace(workspace))?.doc;
   const parsed = parseLayouts(synced !== undefined ? JSON.stringify(synced) : null);
   if (parsed) return parsed;
   return {
@@ -522,7 +532,13 @@ function viewOf(layout: ChartLayout, symbol: string, timeframe: Timeframe): Char
   };
 }
 
-export function ChartGrid(props: ChartPanelProps) {
+export interface ChartGridProps extends ChartPanelProps {
+  /** 80.3: separate saved layouts per workspace (Terminal vs Lab). */
+  workspace?: string;
+}
+
+export function ChartGrid(props: ChartGridProps) {
+  const workspace = props.workspace ?? "trading";
   const userId = useAuthStore((state) => state.user?.id);
   const userIdRef = useRef(userId);
   const propsRef = useRef(props);
@@ -533,9 +549,11 @@ export function ChartGrid(props: ChartPanelProps) {
   const [scopedStore, setScopedStore] = useState<{
     userId: string | undefined;
     store: StoredLayouts;
-  }>(() => ({ userId, store: loadLayouts(props, userId) }));
+  }>(() => ({ userId, store: loadLayouts(props, userId, workspace) }));
   const store =
-    scopedStore.userId === userId ? scopedStore.store : loadLayouts(props, userId);
+    scopedStore.userId === userId
+      ? scopedStore.store
+      : loadLayouts(props, userId, workspace);
   const setStore = useCallback(
     (update: StoredLayouts | ((prev: StoredLayouts) => StoredLayouts)): void => {
       setScopedStore((previous) => {
@@ -543,19 +561,19 @@ export function ChartGrid(props: ChartPanelProps) {
         const base =
           previous.userId === currentUser
             ? previous.store
-            : loadLayouts(propsRef.current, currentUser);
+            : loadLayouts(propsRef.current, currentUser, workspace);
         const next = typeof update === "function" ? update(base) : update;
         return { userId: currentUser, store: next };
       });
     },
-    [],
+    [workspace],
   );
   // Switching users reloads that user's layouts and makes their document the
   // one the save effects persist next.
   useEffect(() => {
     if (scopedStore.userId === userId) return;
-    setScopedStore({ userId, store: loadLayouts(propsRef.current, userId) });
-  }, [scopedStore.userId, userId]);
+    setScopedStore({ userId, store: loadLayouts(propsRef.current, userId, workspace) });
+  }, [scopedStore.userId, userId, workspace]);
   const stored = store.layouts.find((entry) => entry.name === store.active) ?? store.layouts[0]!;
   const { selectedSymbol, timeframe } = props;
   const layout = useMemo(
@@ -574,11 +592,21 @@ export function ChartGrid(props: ChartPanelProps) {
   useEffect(() => {
     if (scopedStore.userId !== userId) return;
     if (!draggingRef.current) {
-      safeStorage.setItem(layoutsStorageKey(userId), serializeLayouts(store));
+      safeStorage.setItem(layoutsStorageKey(userId, workspace), serializeLayouts(store));
       // 69.5: the same change syncs to the account (debounced inside).
-      settingsSync.save("layouts", store);
+      settingsSync.save(settingsNamespace(workspace), store);
     }
-  }, [store, userId, scopedStore.userId]);
+    dispatchLayoutsChanged(workspace, store);
+  }, [store, userId, scopedStore.userId, workspace]);
+  useEffect(() => {
+    const onAction = (event: Event) => {
+      const detail = (event as CustomEvent<LayoutActionDetail>).detail;
+      if (!detail || detail.workspace !== workspace) return;
+      setStore((prev) => applyLayoutAction(prev, detail.action));
+    };
+    window.addEventListener(LAYOUT_ACTION_EVENT, onAction);
+    return () => window.removeEventListener(LAYOUT_ACTION_EVENT, onAction);
+  }, [setStore, workspace]);
   const onDragStart = useCallback(() => {
     draggingRef.current = true;
   }, []);
@@ -588,15 +616,15 @@ export function ChartGrid(props: ChartPanelProps) {
   useEffect(
     () =>
       settingsSync.onSettingsChange((ns) => {
-        if (ns !== "layouts" || draggingRef.current) return;
-        const doc = settingsSync.cached("layouts")?.doc;
+        if (ns !== settingsNamespace(workspace) || draggingRef.current) return;
+        const doc = settingsSync.cached(settingsNamespace(workspace))?.doc;
         const remote = doc === undefined ? null : parseLayouts(JSON.stringify(doc));
         if (!remote) return;
         setStore((prev) =>
           JSON.stringify(prev) === JSON.stringify(remote) ? prev : remote,
         );
       }),
-    [setStore],
+    [setStore, workspace],
   );
 
   const storeRef = useRef(store);
@@ -611,12 +639,12 @@ export function ChartGrid(props: ChartPanelProps) {
   const onDragEnd = useCallback(() => {
     draggingRef.current = false;
     const currentUser = userIdRef.current;
-    safeStorage.setItem(layoutsStorageKey(currentUser), serializeLayouts(storeRef.current));
+    safeStorage.setItem(layoutsStorageKey(currentUser, workspace), serializeLayouts(storeRef.current));
     // The save effect skipped every frame while the drag was live, and no
     // store change follows pointer-up: the account learns the layout here
     // (69.8), or the next start's bootstrap would put the old one back.
-    settingsSync.save("layouts", storeRef.current);
-  }, []);
+    settingsSync.save(settingsNamespace(workspace), storeRef.current);
+  }, [workspace]);
 
   const replaceLayout = useCallback((next: ChartLayout) => {
     setStore((prev) => ({

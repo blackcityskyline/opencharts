@@ -1,4 +1,5 @@
-import type { Timeframe } from "./constants.ts";
+import type { DrawingLine, Timeframe } from "./constants.ts";
+import type { IndicatorInstance } from "../../lib/indicator-plugins/types.ts";
 
 /**
  * Chart layouts as data (docs/ROADMAP.md → 61.7): a grid of cells with their
@@ -38,6 +39,9 @@ export interface ChartLayout {
   sync: LayoutSync;
   /** The preset the cells came from; a count change keeps it (61.8). */
   tiling?: Tiling;
+  /** 80.3: the workspace tab's drawings and indicators at switch time. */
+  drawings?: DrawingLine[];
+  indicators?: IndicatorInstance[];
 }
 
 export type Tiling = "grid" | "dwindle" | "master" | "scroll";
@@ -305,8 +309,9 @@ export function fr(values: number[]): string {
 export const LAYOUTS_KEY = "oc_chart_layouts";
 
 /** Device cache key for a user's layouts; anonymous/demo uses the legacy key. */
-export function layoutsStorageKey(userId?: string | null): string {
-  return userId ? `${LAYOUTS_KEY}:${userId}` : LAYOUTS_KEY;
+export function layoutsStorageKey(userId?: string | null, workspace = "trading"): string {
+  const base = userId ? `${LAYOUTS_KEY}:${userId}` : LAYOUTS_KEY;
+  return workspace === "trading" ? base : `${base}:${workspace}`;
 }
 
 export interface StoredLayouts {

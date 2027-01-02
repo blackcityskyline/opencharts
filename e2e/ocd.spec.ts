@@ -686,6 +686,142 @@ test("the shell is two compact rows at 1360x760 and 1920x1080", async ({ page })
   await page.setViewportSize({ width: 1440, height: 900 });
 });
 
+test("workspace tabs rename, reorder, restore and keep Lab separate", async ({ page }) => {
+  test.setTimeout(360_000);
+  await login(page);
+  await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 60_000 });
+  const row1 = page.getByTestId("topbar-row-1");
+  const row2 = page.getByTestId("topbar-row-2");
+  const tabs = row1.getByRole("tablist", { name: "Workspace tabs" });
+  await expect(tabs.getByRole("tab")).toHaveCount(1);
+  const initialName = (await tabs.getByRole("tab").first().getAttribute("aria-label"))!;
+  const symbolButton = row2
+    .getByRole("button", { name: /^(EURUSD|GBPUSD|BTCUSD)$/ })
+    .first();
+  const initialSymbol = (await symbolButton.innerText()).replace(/[▾\s]/g, "");
+  const intervalButton = row2.getByRole("button", { name: "Chart interval" });
+  const initialTf = (await intervalButton.innerText()).replace(/[▾\s]/g, "");
+
+  await row1.getByRole("button", { name: "Workspace" }).click();
+  const menu = page.getByRole("menu", { name: "Workspace" });
+  await expect(menu.getByText("Open tabs", { exact: true })).toBeVisible();
+  await expect(menu.getByText("Recent", { exact: true })).toBeVisible();
+  await expect(
+    menu.getByRole("menuitem", { name: initialName, exact: true }),
+  ).toBeVisible();
+  await menu.getByRole("menuitem", { name: "Open layout", exact: true }).click();
+  await page.getByLabel("Search layouts").fill(initialName);
+  await expect(
+    menu.getByRole("menuitem", { name: initialName, exact: true }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  await row1.getByRole("button", { name: "Workspace" }).click();
+  await page
+    .getByRole("menu", { name: "Workspace" })
+    .getByRole("menuitem", { name: "New layout", exact: true })
+    .click();
+  await expect(tabs.getByRole("tab")).toHaveCount(2);
+  await expect(tabs.getByRole("tab", { name: "Layout 2", exact: true })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+
+  await tabs.getByRole("tab", { name: "Layout 2", exact: true }).dblclick();
+  const rename = page.getByLabel("Rename workspace tab");
+  await rename.fill("Scalp");
+  await rename.press("Enter");
+  await expect(tabs.getByRole("tab", { name: "Scalp", exact: true })).toBeVisible();
+
+  await row1.getByRole("button", { name: "Search", exact: true }).click();
+  const launcher = page.getByRole("dialog", { name: "Search launcher" });
+  const input = launcher.getByLabel("Search markets");
+  const assets = launcher.getByRole("region", { name: "Assets" });
+  await input.fill("GBPUSD");
+  await expect(assets.getByRole("option", { name: "GBPUSD" })).toBeVisible();
+  await assets.getByRole("option", { name: "GBPUSD" }).click();
+  await input.press("Enter");
+  await expect(launcher).toHaveCount(0);
+  await expect(symbolButton).toContainText("GBPUSD");
+  await intervalButton.click();
+  await page
+    .getByRole("menu", { name: "Timeframe" })
+    .getByRole("button", { name: "4 hours", exact: true })
+    .click();
+  await expect(intervalButton).toContainText("4h");
+
+  await tabs.getByRole("tab", { name: initialName, exact: true }).click();
+  await expect(symbolButton).toContainText(initialSymbol);
+  await expect(intervalButton).toContainText(initialTf);
+  await tabs.getByRole("tab", { name: "Scalp", exact: true }).click();
+  await expect(symbolButton).toContainText("GBPUSD");
+  await expect(intervalButton).toContainText("4h");
+
+  await page.evaluate(
+    ([fromName, toName]) => {
+      const list = Array.from(document.querySelectorAll<HTMLElement>('[role="tab"]'));
+      const from = list.find((tab) => tab.getAttribute("aria-label") === fromName)!;
+      const to = list.find((tab) => tab.getAttribute("aria-label") === toName)!;
+      const data = new DataTransfer();
+      from.dispatchEvent(new DragEvent("dragstart", { bubbles: true, dataTransfer: data }));
+      to.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: data }));
+      to.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: data }));
+      from.dispatchEvent(new DragEvent("dragend", { bubbles: true, dataTransfer: data }));
+    },
+    ["Scalp", initialName],
+  );
+  await expect(tabs.getByRole("tab").first()).toHaveAttribute("aria-label", "Scalp");
+
+  for (const [width, height] of [
+    [1360, 760],
+    [1920, 1080],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await page.screenshot({
+      path: `docs/diagnostics/img/80.3-tabs-${width}x${height}.png`,
+      fullPage: false,
+    });
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  // The saved layout restores on reload, including the active tab's view.
+  await page.reload();
+  await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 60_000 });
+  const restoredTabs = page.getByTestId("topbar-row-1").getByRole("tablist", {
+    name: "Workspace tabs",
+  });
+  await expect(restoredTabs.getByRole("tab")).toHaveCount(2);
+  await expect(restoredTabs.getByRole("tab").first()).toHaveAttribute("aria-label", "Scalp");
+  await expect(
+    restoredTabs.getByRole("tab", { name: "Scalp", exact: true }),
+  ).toHaveAttribute("aria-selected", "true");
+  await expect(
+    page.getByTestId("topbar-row-2").getByRole("button", { name: /^GBPUSD$/ }),
+  ).toBeVisible();
+  await expect(
+    page.getByTestId("topbar-row-2").getByRole("button", { name: "Chart interval" }),
+  ).toContainText("4h");
+
+  // Lab keeps its own set of layouts.
+  await switchMode(page, "Lab");
+  await expect(page.getByTestId("workspace-lab")).toBeVisible({ timeout: 30_000 });
+  const labTabs = page.getByTestId("topbar-row-1").getByRole("tablist", {
+    name: "Workspace tabs",
+  });
+  await expect(labTabs.getByRole("tab")).toHaveCount(1);
+  await expect(labTabs.getByRole("tab", { name: "Scalp", exact: true })).toHaveCount(0);
+  await page.getByTestId("topbar-row-1").getByRole("button", { name: "New tab" }).click();
+  await expect(labTabs.getByRole("tab")).toHaveCount(2);
+
+  await switchMode(page, "Trading");
+  await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 60_000 });
+  const tradingTabs = page.getByTestId("topbar-row-1").getByRole("tablist", {
+    name: "Workspace tabs",
+  });
+  await expect(tradingTabs.getByRole("tab")).toHaveCount(2);
+  await expect(tradingTabs.getByRole("tab", { name: "Scalp", exact: true })).toBeVisible();
+});
+
 test("the search launcher browses assets, shows details and opens an instrument", async ({ page }) => {
   await login(page);
   await page.getByRole("button", { name: "Search", exact: true }).click();
