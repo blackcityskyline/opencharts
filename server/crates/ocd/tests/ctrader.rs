@@ -9,7 +9,10 @@
 
 mod support;
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 use support::{call, request, text, Logs};
@@ -399,6 +402,10 @@ struct Fake {
     /// `2147` right after the spot subscription: the account session died
     /// under the live feed.
     invalidate_on_subscribe: Arc<Mutex<bool>>,
+    /// Accept the subscription but send no spot events (a closed market).
+    quiet_on_subscribe: Arc<Mutex<bool>>,
+    /// Connections the fake currently holds open.
+    active: Arc<AtomicUsize>,
     /// The last `2137` payload: the window and the count the client asked for.
     trendbars: Arc<Mutex<Option<Value>>>,
     /// Every `2127`/`2129` payload, in order: what the feed subscribed and
@@ -465,6 +472,8 @@ impl Fake {
             accept: accept.to_owned(),
             refuse_refresh: false,
             invalidate_on_subscribe: Arc::default(),
+            quiet_on_subscribe: Arc::default(),
+            active: Arc::default(),
             trendbars: Arc::default(),
             spots: Arc::default(),
             orders: Arc::default(),
@@ -499,6 +508,14 @@ impl Fake {
     /// 31.4: the venue invalidates the account session mid-stream.
     fn invalidate_on_subscribe(&self) {
         *self.invalidate_on_subscribe.lock().expect("flag") = true;
+    }
+
+    fn quiet_on_subscribe(&self) {
+        *self.quiet_on_subscribe.lock().expect("flag") = true;
+    }
+
+    fn active(&self) -> usize {
+        self.active.load(Ordering::SeqCst)
     }
 
     fn refusing_refresh(accept: &str) -> Self {
@@ -657,10 +674,13 @@ impl Fake {
                 }
                 let fake = serving.clone();
                 tokio::spawn(async move {
+                    fake.active.fetch_add(1, Ordering::SeqCst);
                     let Ok(socket) = tokio_tungstenite::accept_async(stream).await else {
+                        fake.active.fetch_sub(1, Ordering::SeqCst);
                         return;
                     };
-                    converse(socket, fake).await;
+                    converse(socket, fake.clone()).await;
+                    fake.active.fetch_sub(1, Ordering::SeqCst);
                 });
             }
         });
@@ -1391,6 +1411,9 @@ async fn converse(
                 return;
             }
         }
+        if *fake.quiet_on_subscribe.lock().expect("flag") {
+            events = vec![];
+        }
         for payload in events {
             let frame = json!({ "payloadType": 2131, "payload": payload });
             if socket
@@ -2112,16 +2135,82 @@ async fn the_live_spot_stream_answers_ticks_with_the_terminal_id() {
         fake.frames()
     );
 
-    let line = tokio::time::timeout(std::time::Duration::from_secs(5), feed.recv())
-        .await
-        .expect("a tick")
-        .expect("a line")
-        .expect("no error");
+    let line = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let line = feed.recv().await.expect("a line").expect("no error");
+            if source.parse(&line).is_some() {
+                return line;
+            }
+        }
+    })
+    .await
+    .expect("a tick");
     let tick = source.parse(&line).expect("a tick");
     assert_eq!(tick.instrument, "ctrader:EURUSD");
     assert_eq!(tick.bid, 1.09875);
     assert_eq!(tick.ask, 1.099);
     assert_eq!(tick.ts, 1_700_000_001);
+}
+
+#[tokio::test]
+async fn a_quiet_ctrader_feed_keeps_the_supervisor_alive_without_ticks() {
+    use ocd::{pricing::PriceSource, source::MarketSource};
+
+    let (fake, url) = Fake::start(ACCESS).await;
+    fake.quiet_on_subscribe();
+    let source = ctrader_source(&url).await;
+    let mut feed = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        source.stream(vec!["EURUSD".to_owned()]),
+    )
+    .await
+    .expect("connect")
+    .expect("stream");
+
+    let line = tokio::time::timeout(std::time::Duration::from_secs(5), feed.recv())
+        .await
+        .expect("a keepalive line")
+        .expect("a line")
+        .expect("no error");
+    assert!(source.parse(&line).is_none(), "not a tick: {line}");
+    assert!(
+        until(|| fake.frames().contains(&51)).await,
+        "no wire heartbeat: {:?}",
+        fake.frames()
+    );
+}
+
+#[tokio::test]
+async fn replacing_the_feed_closes_the_old_pump_instead_of_spinning_it() {
+    use ocd::source::MarketSource;
+
+    let (fake, url) = Fake::start(ACCESS).await;
+    fake.quiet_on_subscribe();
+    let source = ctrader_source(&url).await;
+    let feed = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        source.stream(vec!["EURUSD".to_owned()]),
+    )
+    .await
+    .expect("connect")
+    .expect("stream");
+    assert!(until(|| fake.active() == 1).await, "first feed not open");
+
+    // A reconnect overwrites `CtraderSource::live`; the old pump's control
+    // channel closes and it must end with its socket, not spin on `None`.
+    let next = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        source.stream(vec!["EURUSD".to_owned()]),
+    )
+    .await
+    .expect("connect")
+    .expect("stream");
+    assert!(
+        until(|| fake.active() == 1).await,
+        "old cTrader pump leaked: {} connections open",
+        fake.active()
+    );
+    drop((feed, next));
 }
 
 #[tokio::test]
@@ -2161,11 +2250,17 @@ async fn an_invalidated_account_session_is_a_reconnect_not_a_dead_token() {
     // The invalidation rides the live feed, so it arrives as a line, not as a
     // connect failure. The supervisor reconnects, and `authorize` refreshes
     // there; only a refused refresh is fatal.
-    let line = tokio::time::timeout(std::time::Duration::from_secs(5), feed.recv())
-        .await
-        .expect("an event")
-        .expect("a line");
-    let error = line.expect_err("an error");
+    let error = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            match feed.recv().await {
+                Some(Err(error)) => return error,
+                Some(Ok(_)) => continue,
+                None => panic!("the feed closed without an error"),
+            }
+        }
+    })
+    .await
+    .expect("an event");
     assert!(error.contains("2147"), "{error}");
     assert_eq!(source.fatal(&error), None, "{error}");
 }

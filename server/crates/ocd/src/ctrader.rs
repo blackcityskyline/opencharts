@@ -954,10 +954,23 @@ async fn spots(
                         let _ = sender.send(Err(error.to_string())).await;
                         return;
                     }
+                    // The supervisor's silence window counts lines, not ticks:
+                    // keep it open on a quiet weekend instead of reconnecting
+                    // every 30 s and re-fetching the whole symbol list.
+                    if sender
+                        .send(Ok("{\"type\":\"HEARTBEAT\"}".to_owned()))
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
                 }
                 command = commands.recv() => {
+                    // The control sender lives in `CtraderSource::live`; when a
+                    // newer connection replaces it this pump must end, not
+                    // spin on a closed channel.
                     let Some(wanted) = command else {
-                        continue;
+                        return;
                     };
                     let mut next = HashSet::new();
                     for native in wanted {
