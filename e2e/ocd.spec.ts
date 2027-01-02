@@ -115,6 +115,20 @@ async function switchMode(page: Page, label: "Trading" | "Lab" | "Journal"): Pro
     .click();
 }
 
+async function selectInstrument(page: Page, symbol: string): Promise<void> {
+  await page
+    .getByTestId("topbar-row-2")
+    .getByRole("button", { name: /^(EURUSD|GBPUSD|BTCUSD)$/ })
+    .first()
+    .click();
+  const picker = page.getByRole("dialog", { name: "Search launcher" });
+  await expect(picker).toBeVisible();
+  await picker.getByLabel("Search markets").fill(symbol);
+  await picker.getByRole("option", { name: symbol, exact: true }).click();
+  await picker.getByLabel("Search markets").press("Enter");
+  await expect(picker).toHaveCount(0);
+}
+
 test.describe.configure({ mode: "serial" });
 
 test("logs in and draws candles from the fixture feed", async ({ page }) => {
@@ -1056,6 +1070,116 @@ test("the mode switcher changes workspace, hash and survives reload", async ({ p
   await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 30_000 });
 });
 
+test("80.5 lab works from the first click (gate)", async ({ page }) => {
+  test.setTimeout(180_000);
+  await login(page);
+  await switchMode(page, "Lab");
+  await expect(page.getByTestId("workspace-lab")).toBeVisible({ timeout: 30_000 });
+
+  // The chart opens on the preferred source symbol, and the screen says so.
+  await expect(
+    page.getByTestId("topbar-row-2").getByRole("button", { name: /^EURUSD$/ }),
+  ).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText("No lab accounts yet.")).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText("Chart symbol: EURUSD")).toBeVisible();
+
+  // An empty Lab carries a prefilled inline form; one click creates the account.
+  const createForm = page.getByRole("form", { name: "New lab account" });
+  await expect(createForm.getByLabel("Name")).toHaveValue("Paper lab");
+  await expect(createForm.getByLabel("Starting balance")).toHaveValue("10000");
+  await expect(createForm.getByLabel("Currency")).toHaveValue("USD");
+  await createForm.getByRole("button", { name: "New lab account" }).click();
+  const selector = page.getByLabel("Lab account selector");
+  await expect(selector).toBeVisible({ timeout: 30_000 });
+  await expect(selector).toContainText("Paper lab");
+  await expect(page.getByRole("form", { name: "Lab order ticket" })).toBeVisible({
+    timeout: 30_000,
+  });
+  const labId = await selector.inputValue();
+
+  // The replay control is visible and starts at the chosen date.
+  const replay = page.getByRole("region", { name: "Lab replay" });
+  await expect(replay).toBeVisible({ timeout: 30_000 });
+  await expect(replay.getByLabel("Start replay")).toBeEnabled();
+  await replay.getByLabel("Replay start date").click();
+  await replay.getByLabel("Session date").fill("2026-01-02");
+  await replay.getByLabel("Start replay").click();
+  await expect(replay.getByLabel("Exit replay")).toBeEnabled({ timeout: 60_000 });
+  await expect(replay.getByLabel("Replay position")).toBeVisible({ timeout: 60_000 });
+  await expect
+    .poll(
+      () =>
+        page.evaluate(async (account) => {
+          const response = await fetch(`/api/replay/sessions?accountId=${account}`, {
+            credentials: "same-origin",
+          });
+          const rows = (await response.json()) as Array<{
+            status: string;
+            lastPrice: number | null;
+            sessionDate: string;
+          }>;
+          return (
+            rows.find((row) => row.status === "active" && row.sessionDate === "2026-01-02")
+              ?.lastPrice ?? null
+          );
+        }, labId),
+      { timeout: 60_000 },
+    )
+    .not.toBeNull();
+  await replay.getByLabel("Pause replay").click();
+  await expect(replay.getByLabel("Resume replay")).toBeVisible({ timeout: 30_000 });
+
+  // Open a paper trade by hand with the chart's position tool.
+  const chart = page.locator("[data-chart-surface]").first();
+  const box = await chart.boundingBox();
+  expect(box).not.toBeNull();
+  await page.getByRole("button", { name: "Long Position", exact: true }).click();
+  const x = box!.x + box!.width * 0.5;
+  const y = box!.y + box!.height * 0.5;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 40, y - 50, { steps: 8 });
+  await page.mouse.up();
+  const fillNow = page.getByRole("button", { name: "Fill now" });
+  await expect(fillNow).toBeVisible({ timeout: 30_000 });
+  await fillNow.click();
+  await expect(
+    page.getByRole("table", { name: "Open positions" }).getByText("EURUSD"),
+  ).toBeVisible({ timeout: 30_000 });
+
+  // Move the cursor three hours on; the sine bars hit SL or TP.
+  const range = replay.getByLabel("Replay position");
+  await range.evaluate((element) => {
+    const input = element as HTMLInputElement;
+    const min = Number(input.min);
+    const max = Number(input.max);
+    const next = Math.min(max, min + 3 * 60 * 60 * 1000);
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    setter.call(input, String(next));
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+
+  const history = page.getByRole("table", { name: "Lab history" });
+  const row = history.locator("tbody tr").filter({ hasText: "EURUSD" }).first();
+  await expect(row).toBeVisible({ timeout: 60_000 });
+  await expect
+    .poll(
+      async () => {
+        const cells = await row.locator("td").allTextContents();
+        return (cells[7] ?? "").trim();
+      },
+      { timeout: 60_000 },
+    )
+    .toMatch(/^[-+]?\d+\.\d{2}$/);
+
+  // Clicking the closed trade opens it on the chart.
+  await row.click();
+  await expect(page.locator("[data-chart-surface][data-lab-trade]")).toHaveCount(1, {
+    timeout: 30_000,
+  });
+});
+
 test("the Lab workspace has its own accounts, order flow and history", async ({ page }) => {
   await login(page);
   const labLabel = `E2E lab ${RUN}`;
@@ -1065,15 +1189,11 @@ test("the Lab workspace has its own accounts, order flow and history", async ({ 
 
   // Pick a symbol no Terminal fill in this run used yet, so the Terminal
   // history check below is unambiguous.
-  await page.getByRole("button", { name: /^BTCUSD$/ }).click();
-  const picker = page.getByRole("dialog", { name: "Search launcher" });
-  await expect(picker).toBeVisible();
-  await picker.getByLabel("Search markets").fill("GBPUSD");
-  await picker.getByRole("option", { name: "GBPUSD", exact: true }).click();
-  await picker.getByLabel("Search markets").press("Enter");
-  await expect(picker).toHaveCount(0);
+  await selectInstrument(page, "GBPUSD");
 
   await openLabAccount(page, labId);
+  // Lab opens on its own first-run default; pick the same probe symbol here.
+  await selectInstrument(page, "GBPUSD");
   const selector = page.getByLabel("Lab account selector");
   const options = await selector.locator("option").allTextContents();
   expect(options).toContain(labLabel);
@@ -1135,7 +1255,7 @@ test("a replay session records paper trades, keeps them on exit and discards the
   await ticket.getByLabel("Lab order lots").fill("0.1");
   await ticket.getByRole("button", { name: "Place lab order" }).click();
   const history = page.getByRole("table", { name: "Lab history" });
-  await expect(history.getByText("BTCUSD")).toBeVisible({ timeout: 30_000 });
+  await expect(history.getByText("EURUSD")).toBeVisible({ timeout: 30_000 });
   // Replay time is the replayed bar's time, not today's wall clock.
   await expect(history).toContainText(/2026-01-0[12] \d\d:\d\d/);
 
@@ -1146,13 +1266,13 @@ test("a replay session records paper trades, keeps them on exit and discards the
 
   await page.reload();
   await expect(page.locator("body")).toContainText("Lab", { timeout: 60_000 });
-  await expect(page.getByRole("table", { name: "Lab history" }).getByText("BTCUSD")).toBeVisible({
+  await expect(page.getByRole("table", { name: "Lab history" }).getByText("EURUSD")).toBeVisible({
     timeout: 60_000,
   });
 
   page.once("dialog", (dialog) => void dialog.accept());
   await page.getByRole("button", { name: "Discard session" }).click();
-  await expect(page.getByRole("table", { name: "Lab history" }).getByText("BTCUSD")).toHaveCount(0, {
+  await expect(page.getByRole("table", { name: "Lab history" }).getByText("EURUSD")).toHaveCount(0, {
     timeout: 30_000,
   });
   await expect(page.getByRole("region", { name: "Replay sessions" })).toHaveCount(0);
@@ -1181,8 +1301,8 @@ test("a lab account screen keeps notes, tags and opens a trade on the chart", as
   await ticket.getByLabel("Lab order lots").fill("0.1");
   await ticket.getByRole("button", { name: "Place lab order" }).click();
   const history = page.getByRole("table", { name: "Lab history" });
-  await expect(history.getByText("BTCUSD")).toBeVisible({ timeout: 30_000 });
-  await history.getByText("BTCUSD").click();
+  await expect(history.getByText("EURUSD")).toBeVisible({ timeout: 30_000 });
+  await history.getByText("EURUSD").click();
   await expect(page.locator("[data-chart-surface][data-lab-trade]")).toHaveCount(1, {
     timeout: 30_000,
   });
@@ -1192,7 +1312,7 @@ test("a lab account screen keeps notes, tags and opens a trade on the chart", as
   await expect(page.getByLabel("Lab account selector")).toHaveValue(labId);
   await expect(page.getByText("looked at the London open")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole("button", { name: "Remove tag swing" })).toBeVisible();
-  await expect(page.getByRole("table", { name: "Lab history" }).getByText("BTCUSD")).toBeVisible();
+  await expect(page.getByRole("table", { name: "Lab history" }).getByText("EURUSD")).toBeVisible();
 });
 
 test("the lab position tool opens a paper trade and stays off a broker account", async ({ page }) => {
@@ -1207,14 +1327,14 @@ test("the lab position tool opens a paper trade and stays off a broker account",
       type: "position",
       side: "long",
       color: "#089981",
-      price: 48_000,
-      stopPrice: 47_000,
-      targetPrice: 52_000,
+      price: 1.08,
+      stopPrice: 1.07,
+      targetPrice: 1.1,
       riskPct: 1,
     },
   ]);
   const put = await page.evaluate(async (value) => {
-    const response = await fetch("/api/kv/oc_drawings_BTCUSD", {
+    const response = await fetch("/api/kv/oc_drawings_EURUSD", {
       method: "PUT",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ value }),
@@ -1237,7 +1357,7 @@ test("the lab position tool opens a paper trade and stays off a broker account",
     );
   });
   const orders = page.getByRole("table", { name: "Orders" });
-  await expect(orders.getByText("BTCUSD")).toBeVisible({ timeout: 30_000 });
+  await expect(orders.getByText("EURUSD")).toBeVisible({ timeout: 30_000 });
   await expect(orders.getByText("limit")).toBeVisible();
 
   // Fill now sends a market order into the lab account and opens a position.
@@ -1249,7 +1369,7 @@ test("the lab position tool opens a paper trade and stays off a broker account",
     );
   });
   const positions = page.getByRole("table", { name: "Open positions" });
-  await expect(positions.getByText("BTCUSD")).toBeVisible({ timeout: 30_000 });
+  await expect(positions.getByText("EURUSD")).toBeVisible({ timeout: 30_000 });
 
   const brokerTrades = await page.evaluate(async (account) => {
     const response = await fetch(`/api/journal/trades?accounts=${account}`, {

@@ -1,11 +1,27 @@
 import { act, fireEvent, render } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+const started = vi.hoisted(() => [] as Array<[string, string]>);
+vi.mock("../pages/trading/replay-actions.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../pages/trading/replay-actions.ts")>();
+  return {
+    ...actual,
+    startReplayOnDate: (accountId: string, date: string) => {
+      started.push([accountId, date]);
+    },
+  };
+});
+
 import { ReplayTransport } from "../pages/trading/ReplayTransport.tsx";
 import { replayCandles } from "../pages/trading/replay-chart.ts";
 import { replaySteps } from "../pages/trading/replay-start.ts";
 import { useTradingStore } from "../services/store.tsx";
 
 afterEach(() => {
+  started.length = 0;
+  sessionStorage.clear();
+  localStorage.removeItem("replay_session_date_acc-1");
+  localStorage.removeItem("replay_session_date_acc-2");
   act(() =>
     useTradingStore.setState({
       isReplaying: false,
@@ -192,6 +208,32 @@ describe("replay transport", () => {
       fireEvent.change(scrub, { target: { value: String(start + 7 * 60_000) } }),
     );
     expect(useTradingStore.getState().replayCursorTimestamp).toBe(start + 7 * 60_000);
+  });
+
+  it("starts on the last loaded bar when no date was picked", () => {
+    const { getByLabelText, queryByText } = render(
+      <ReplayTransport accountId="acc-1" lastBarDate="2026-01-02" />,
+    );
+    const start = getByLabelText("Start replay") as HTMLButtonElement;
+    expect(start.disabled).toBe(false);
+    expect(start.title).toMatch(/last loaded bar/i);
+    // The glyph alone until a date is chosen.
+    expect(queryByText(/^\d{4}-\d{2}-\d{2}$/)).toBeNull();
+
+    act(() => fireEvent.click(start));
+    expect(started).toEqual([["acc-1", "2026-01-02"]]);
+  });
+
+  it("prefers a chosen date over the last loaded bar", () => {
+    const { getByLabelText } = render(
+      <ReplayTransport accountId="acc-1" lastBarDate="2026-01-02" />,
+    );
+    act(() => fireEvent.click(getByLabelText("Replay start date")));
+    act(() =>
+      fireEvent.change(getByLabelText("Session date"), { target: { value: "2026-11-20" } }),
+    );
+    act(() => fireEvent.click(getByLabelText("Start replay")));
+    expect(started).toEqual([["acc-1", "2026-11-20"]]);
   });
 
   it("toggles follow chart and shows the picked date beside the glyph", () => {

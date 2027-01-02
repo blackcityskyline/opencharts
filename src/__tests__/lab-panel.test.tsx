@@ -181,6 +181,28 @@ function install(
         current.notes = (current.notes ?? []).filter((one) => one.id !== noteId);
         return json({ deleted: true });
       }
+      if (url.pathname === "/api/accounts" && (init?.method ?? "GET") === "POST") {
+        const payload = JSON.parse(String(init?.body ?? "{}")) as {
+          label?: string;
+          startingBalance?: number;
+          currency?: string;
+          tags?: string[];
+          description?: string;
+          goal?: string;
+        };
+        const created = {
+          ...account("a-new", String(payload.label ?? "Paper lab")),
+          tags: payload.tags ?? [],
+          description: payload.description ?? "",
+          goal: payload.goal ?? "",
+        };
+        current.rows.push({
+          account: created,
+          balance: payload.startingBalance ?? 10_000,
+          equity: payload.startingBalance ?? 10_000,
+        });
+        return json(created);
+      }
       if (url.pathname === "/api/replay/sessions") {
         if ((init?.method ?? "GET") === "DELETE") {
           const id = url.pathname.split("/").pop() ?? "";
@@ -283,6 +305,81 @@ it("says so when the lab has no account yet", async () => {
   install({ rows: [] });
   render(<LabPanel baseUrl="http://ocd.test" />);
   expect(await screen.findByText(/No lab accounts yet/)).toBeInTheDocument();
+});
+
+it("creates the first lab account from the inline form with prefilled defaults", async () => {
+  localStorage.clear();
+  const calls = install({ rows: [] });
+  render(<LabPanel baseUrl="http://ocd.test" symbol="EURUSD" />);
+
+  expect(await screen.findByText("No lab accounts yet.")).toBeInTheDocument();
+  expect(screen.getByText("Chart symbol: EURUSD")).toBeInTheDocument();
+  const form = screen.getByRole("form", { name: "New lab account" });
+  expect(within(form).getByLabelText("Name")).toHaveValue("Paper lab");
+  expect(within(form).getByLabelText("Starting balance")).toHaveValue("10000");
+  expect(within(form).getByLabelText("Currency")).toHaveValue("USD");
+  expect(within(form).getByLabelText("Tags")).toHaveValue("");
+  expect(within(form).getByLabelText("Description (optional)")).toHaveValue("");
+  expect(within(form).getByLabelText("Goal (optional)")).toHaveValue("");
+
+  await userEvent.click(within(form).getByRole("button", { name: "New lab account" }));
+
+  await waitFor(() => {
+    const posted = calls.find((call) => call.method === "POST" && call.path === "/api/accounts");
+    expect(posted).toBeTruthy();
+    expect(JSON.parse(posted!.body ?? "{}")).toEqual({
+      label: "Paper lab",
+      platform: "paper",
+      mode: "demo",
+      startingBalance: 10_000,
+      currency: "USD",
+      accounting: "netting",
+      tags: [],
+      description: "",
+      goal: "",
+    });
+  });
+  expect(await screen.findByLabelText("Lab account selector")).toHaveValue("a-new");
+  expect(screen.getByRole("form", { name: "Lab order ticket" })).toBeInTheDocument();
+});
+
+it("sends the typed name, balance, currency, tags, description and goal", async () => {
+  localStorage.clear();
+  const calls = install({ rows: [] });
+  render(<LabPanel baseUrl="http://ocd.test" />);
+  const form = await screen.findByRole("form", { name: "New lab account" });
+
+  await userEvent.clear(within(form).getByLabelText("Name"));
+  await userEvent.type(within(form).getByLabelText("Name"), "London open");
+  await userEvent.clear(within(form).getByLabelText("Starting balance"));
+  await userEvent.type(within(form).getByLabelText("Starting balance"), "2500");
+  await userEvent.clear(within(form).getByLabelText("Currency"));
+  await userEvent.type(within(form).getByLabelText("Currency"), "eur");
+  await userEvent.type(within(form).getByLabelText("Tags"), "swing, london, swing");
+  await userEvent.type(within(form).getByLabelText("Description (optional)"), "opening range");
+  await userEvent.type(within(form).getByLabelText("Goal (optional)"), "hold the breakout");
+  await userEvent.click(within(form).getByRole("button", { name: "New lab account" }));
+
+  await waitFor(() => {
+    const posted = calls.find((call) => call.method === "POST" && call.path === "/api/accounts");
+    expect(JSON.parse(posted!.body ?? "{}")).toEqual({
+      label: "London open",
+      platform: "paper",
+      mode: "demo",
+      startingBalance: 2500,
+      currency: "EUR",
+      accounting: "netting",
+      tags: ["swing", "london"],
+      description: "opening range",
+      goal: "hold the breakout",
+    });
+  });
+});
+
+it("says which symbol the lab chart is on", async () => {
+  install({ rows: [{ account: account("a1", "First") }] });
+  render(<LabPanel baseUrl="http://ocd.test" symbol="GBPUSD" />);
+  expect(await screen.findByText("Chart symbol: GBPUSD")).toBeInTheDocument();
 });
 
 it("shows the account, its curve, drawdown, stats and the swap note", async () => {
@@ -660,6 +757,35 @@ it("shows the ledger headline numbers, edits tags and keeps dated notes", async 
     ).toBe(true);
     expect(screen.getByText("second read")).toBeInTheDocument();
   });
+});
+
+it("reloads trades when a replay reveals bars that close a position", async () => {
+  cleanup();
+  localStorage.clear();
+  const current = {
+    rows: [{ account: account("a1", "First") }],
+    trades: [{ ...TRADE, id: "t-open", status: "open", rMultiple: null }],
+  };
+  install(current);
+  render(<LabPanel baseUrl="http://ocd.test" symbol="EURUSD" />);
+  const history = await screen.findByRole("table", { name: "Lab history" });
+  expect(within(history).queryByText("1.50")).toBeNull();
+
+  current.trades = [
+    {
+      ...TRADE,
+      id: "t-open",
+      status: "closed",
+      closedAt: 1_700_000_060,
+      exitAvg: 1.102,
+      rMultiple: 1.5,
+      net: 20,
+    },
+  ];
+  act(() => {
+    window.dispatchEvent(new Event("oc-replay-sessions-changed"));
+  });
+  await waitFor(() => expect(within(history).getByText("1.50")).toBeInTheDocument());
 });
 
 it("a click on a trade tells the chart which ledger trade to show", async () => {

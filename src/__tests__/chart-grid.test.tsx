@@ -74,11 +74,11 @@ function seed(store: StoredLayouts) {
 
 // The harness mirrors TradingPage: the terminal's own hook instance feeds the
 // grid's base props for the selected symbol.
-function Harness() {
-  const d = useChartDrawings("EURUSD", "1m");
+function Harness({ selectedSymbol = "EURUSD", defaultSymbol }: { selectedSymbol?: string; defaultSymbol?: string }) {
+  const d = useChartDrawings(selectedSymbol, "1m");
   const props: ChartPanelProps = {
     candles: [],
-    selectedSymbol: "EURUSD",
+    selectedSymbol,
     timeframe: "1m",
     isDark: true,
     activeIndicators: [],
@@ -96,7 +96,12 @@ function Harness() {
     orders: [],
     pipDigits: 5,
   };
-  return <ChartGrid {...props} />;
+  const grid = <ChartGrid {...props} />;
+  return defaultSymbol ? (
+    <ChartGrid {...props} workspace="lab" defaultSymbol={defaultSymbol} />
+  ) : (
+    grid
+  );
 }
 
 const cells = () => screen.getAllByTestId("cell");
@@ -240,6 +245,39 @@ describe("chart grid drawings per symbol (61.18)", () => {
     expect(cols[0]!).toBeGreaterThan(0.5);
     expect(cols[0]! + cols[1]!).toBeCloseTo(1);
     view.unmount();
+  });
+});
+
+describe("lab first run default symbol (80.5)", () => {
+  beforeEach(() => {
+    useAuthStore.setState({ user: null });
+    safeStorage.removeItem(`${LAYOUTS_KEY}:lab`);
+    vi.spyOn(api.chartDrawings, "list").mockResolvedValue([]);
+  });
+
+  afterEach(() => {
+    safeStorage.removeItem(`${LAYOUTS_KEY}:lab`);
+    vi.restoreAllMocks();
+  });
+
+  it("seeds a fresh Lab layout on the preferred source symbol, not the arbitrary selected one", async () => {
+    render(<Harness selectedSymbol="0001.HK" defaultSymbol="EURUSD" />);
+    await waitFor(() => expect(cells()).toHaveLength(1));
+    const saved = JSON.parse(
+      safeStorage.getItem(`${LAYOUTS_KEY}:lab`)!,
+    ) as StoredLayouts;
+    expect(saved.layouts[0]?.cells[0]?.symbol).toBe("EURUSD");
+  });
+
+  it("keeps an explicit saved Lab layout instead of overriding it", async () => {
+    const saved = { active: "desk", layouts: [layoutWith(["GBPUSD"])] };
+    safeStorage.setItem(`${LAYOUTS_KEY}:lab`, serializeLayouts(saved));
+    render(<Harness selectedSymbol="0001.HK" defaultSymbol="EURUSD" />);
+    await waitFor(() => expect(cells()).toHaveLength(1));
+    const stored = JSON.parse(
+      safeStorage.getItem(`${LAYOUTS_KEY}:lab`)!,
+    ) as StoredLayouts;
+    expect(stored.layouts[0]?.cells[0]?.symbol).toBe("GBPUSD");
   });
 });
 
