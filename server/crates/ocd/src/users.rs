@@ -408,6 +408,58 @@ async fn verify_password(password: String, hash: String) -> Result<bool, String>
     .map_err(|error| error.to_string())
 }
 
+/// Remove a non-owner user and every row that belongs to it. Used by the
+/// deploy smoke run's temporary account; foreign keys are deferred so rows can
+/// be deleted in one transaction regardless of table order.
+pub async fn delete_user(pool: &SqlitePool, name: &str) -> Result<u64, String> {
+    if name == crate::sources::owner() {
+        return Err("refusing to delete the owner".to_owned());
+    }
+    let row: Option<(i64,)> = sqlx::query_as("SELECT id FROM users WHERE name = ?")
+        .bind(name)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| error.to_string())?;
+    let Some((id,)) = row else {
+        return Err(format!("no user `{name}`"));
+    };
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    sqlx::query("PRAGMA defer_foreign_keys = ON")
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+    let accounts: Vec<String> = sqlx::query_scalar("SELECT id FROM accounts WHERE user_id = ?")
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+    for table in ["reconciliations", "broker_events", "broker_unknown_orders"] {
+        for account in &accounts {
+            sqlx::query(&format!("DELETE FROM {table} WHERE account_id = ?"))
+                .bind(account)
+                .execute(&mut *tx)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    let mut removed = 0u64;
+    for table in OWNED_TABLES {
+        let result = sqlx::query(&format!("DELETE FROM {table} WHERE user_id = ?"))
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
+        removed += result.rows_affected();
+    }
+    sqlx::query("DELETE FROM users WHERE id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(removed)
+}
+
 /// Create a user with an argon2id password hash: the second account, and
 /// the only way one comes to exist until 69.10 opens self-service creation.
 pub async fn create_user(pool: &SqlitePool, name: &str, password: &str) -> Result<i64, String> {

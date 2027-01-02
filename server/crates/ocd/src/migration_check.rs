@@ -123,6 +123,70 @@ impl From<sqlx::Error> for MigrationCheckError {
     }
 }
 
+/// The newest migration embedded in this binary.
+pub fn head_version() -> i64 {
+    sqlx::migrate!("./migrations")
+        .iter()
+        .map(|migration| migration.version)
+        .max()
+        .unwrap_or(0)
+}
+
+/// Whether the live database on disk is behind the image's embedded schema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SchemaStatus {
+    pub exists: bool,
+    pub current: i64,
+    pub head: i64,
+    pub pending: bool,
+}
+
+/// Read the applied versions without migrating: deploy.sh needs to know
+/// whether a backup is required before the new container runs.
+pub async fn schema_status(path: &Path) -> Result<SchemaStatus, MigrationCheckError> {
+    let head = head_version();
+    if !path.is_file() {
+        return Ok(SchemaStatus {
+            exists: false,
+            current: 0,
+            head,
+            pending: false,
+        });
+    }
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            SqliteConnectOptions::new()
+                .filename(path)
+                .create_if_missing(false),
+        )
+        .await?;
+    let has_table: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = '_sqlx_migrations'",
+    )
+    .fetch_optional(&pool)
+    .await?;
+    let applied: Vec<i64> = if has_table.is_some() {
+        sqlx::query_scalar("SELECT version FROM _sqlx_migrations")
+            .fetch_all(&pool)
+            .await?
+    } else {
+        Vec::new()
+    };
+    pool.close().await;
+    let embedded: Vec<i64> = sqlx::migrate!("./migrations")
+        .iter()
+        .map(|migration| migration.version)
+        .collect();
+    let pending = embedded.iter().any(|version| !applied.contains(version));
+    Ok(SchemaStatus {
+        exists: true,
+        current: applied.into_iter().max().unwrap_or(0),
+        head,
+        pending,
+    })
+}
+
 /// Fail when any tracked table changed its row count during the migration.
 pub fn ensure_same_counts(before: RowCounts, after: RowCounts) -> Result<(), MigrationCheckError> {
     let changes: Vec<(&'static str, i64, i64)> = TRACKED
