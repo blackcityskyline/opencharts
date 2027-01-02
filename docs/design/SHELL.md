@@ -96,33 +96,58 @@ no visible button label longer than 12 characters; no horizontal page overflow; 
 the Sidebar menu and not from Replay; controls, menus, cards and chips take their radius and outline from the central tokens (a test fails on a component that sets its own radius or border colour inside the shell) and the colour tokens are unchanged (`check:tokens`). The report names the screenshot file
 it saved and the planner looks at it.
 
-## 9. Lab layout (the chart keeps the screen)
+## 9. Lab layout (approved by the owner on a clickable mockup, 2027-01-02)
 
-The Lab is a chart workspace first. The owner's rule: **the chart takes most of the window; the Lab adds one narrow sidebar,
-not two columns**, and everything that is a table goes to the bottom panel, as in the Terminal.
+**The reference is `docs/design/lab-mockup.html` (open it in a browser, everything clickable) and the screenshots
+`docs/design/img/lab-mockup-*.png`.** Build the structure, the placement and the behaviour shown there. Colours, radii and
+outlines come from our tokens (section 1), never from the mockup's CSS; the mockup's numbers and texts are sample data.
+The owner judged this layout by looking at it, so the screenshots of the result are compared with the mockup ones, and
+every control in the mockup must also **work** in the app, not only be drawn (section 9.9).
 
-1. **Chart.** At least **two thirds of the window width** (the e2e asserts the ratio, not pixels). Nothing else sits beside
-   it except one sidebar on the right and the drawing rail on the left.
-2. **One right sidebar, one column, resizable** (drag the left edge, remembered, like the order panel's). It has a header
-   with the **account dropdown** (choose a lab account, "New lab account…", "Manage accounts…") and below it collapsible
-   sections, in this order: **Order** (the lab order ticket, risk in % or money, lot from risk, Buy/Sell), **Account** (the
-   headline numbers in one compact block: balance, equity, P&L, open risk, and the account's state), **Notes** (dated
-   notes and tags, collapsed by default). There is **no account list as a column**, no statistics tables, no trades table
-   and no experiments panel in this sidebar.
-3. **Replay is a compact bar under the chart** (or the Replay dropdown of the toolbar plus a one-line transport under the
-   chart): play/pause, step, speed, the timeframe step, the date field with a calendar, the cursor time in the app time zone,
-   **End session** and **Discard session** in an overflow menu. Not a sidebar section. Replay **starts with at least 300
-   bars of history visible to the left of the cursor and the normal bar width**, never a zoomed-in handful of bars.
-4. **Bottom panel tabs for the Lab** (same bottom panel component as the Terminal): **Positions, Orders, History,
-   Sessions, Statistics, Experiments.** The trades table, the orders table, the replay sessions list, the statistics
-   (win rate, average R, expectancy, profit factor, max drawdown, by session/hour/symbol) and the experiments list live here.
-   A click on a trade in History opens it on the chart with the position tool (78.3).
-5. **The floating position-tool bar** stays near the tool, small, with "Use as trade" and "Fill now" as its main actions.
-6. **An account page** (for editing name, description, goal, tags, notes, limits, finishing the account) opens as a dialog
-   or a page from "Manage accounts…", not inside the sidebar.
-7. The top bar is the same as in the Terminal, with the Lab's own tabs.
-
-How it is checked (e2e at 1360×760 and 1920×1080): the chart's width is at least 66% of the window; the Lab has exactly one
-right sidebar and it has one column; the sidebar contains no table; the bottom panel has the six tabs; a replay started at a
-date shows at least 300 bars to the left of the cursor; the replay bar is under the chart; the screenshots are named in
-the report.
+9.1 **Frame.** Row 1: the mode dropdown (Trading / Lab / Journal) first, then the workspace dropdown and workspace tabs, a
+"+" that opens a **layout choice** for the new tab (single, two side by side, two stacked, four, main plus two small, and
+the saved layouts), then the launcher button and the lock and the account menu last. Row 2: the symbol as a clickable button
+(opens the symbol search), the timeframes, chart type, indicators, drawing, replay, **alerts bell**, chart settings, and at
+the end the **Sidebar ▾** button. The bell is a tool like the others and sits in row 2, not in a corner.
+9.2 **Stage.** The chart takes the stage. The drawing-tool rail at the left and the replay bar under the chart can each be
+**pinned** (docked at the edge, as in the mockup) or **unpinned** (a floating island above the chart, no docked strip). A pin
+button in each switches it; the choice is remembered per viewer.
+9.3 **Right sidebar, configurable.** One column. The **Sidebar ▾** dropdown lists the panels (trade ticket, alerts, notes,
+watchlist, economic calendar) with check marks, and "Hide sidebar". The bell opens the sidebar on Alerts. The trade panel
+starts with the **lab account dropdown** (switch, "New lab account…", "Manage accounts…"). No tables, no account list, no
+statistics here. The chosen panels and their order are remembered per viewer. Every row in the sidebar has the same width;
+nothing needs horizontal scrolling at the minimum sidebar width.
+9.4 **Resizing.** The edge between the chart and the sidebar and the edge between the chart and the bottom panel show a
+resize cursor on hover and drag; a drag to the edge collapses the panel to zero; double click toggles it; sizes are
+remembered per viewer. The **Sidebar ▾** button and the bottom panel's tabs reopen them.
+9.5 **Order ticket.** Order type selector: **Market, Limit, Stop, Stop-limit** (a price field for the last three, a trigger
+for stop-limit). Buy and Sell buttons with the live ask and bid. Risk in % or money, or fixed lots; lots are calculated.
+Stop and take profit. A **pre-trade block** shows, before the order is placed and live as fields change or the position tool
+is dragged: stop distance (pips or points), loss at stop in money, target distance, profit at target in money, reward to
+risk, spread plus commission, margin. The numbers come from the same functions the broker uses to fill, so they match the
+result (a test compares them with a filled trade).
+9.6 **Bottom panel.** Tabs: Positions, Orders, History, **News**, Sessions, Statistics, Experiments. Above the table, a
+small **summary line** (balance, equity, P&L, open risk, margin, trades, win rate, average R) that shows in every tab.
+**Positions:** each row has **Close all** and a **Partial ▾** button. Partial opens a small panel with 25 / 50 / 75 % presets,
+a **free percent field**, a slider and a lots field that stay in sync, and a confirm button that names the amount. The SL
+and TP cells are marked as editable (dashed underline) and **highlight on hover**; a click opens the edit of exactly that
+value. Orders rows have Cancel and the same editable cells. A click on a History row opens that trade on the chart.
+9.7 **Replay bar.** Step back, play/pause, step forward, speed, timeframe step, the slider, the cursor date, the **session
+jump** (78.5), and a **Random day** button with a ▾ next to it (a split button). The ▾ has the settings: start at a session
+open (Frankfurt, London, New York, NYSE) or a custom hour in the app zone, the date range (last 3 months, last year, all
+loaded history), weekdays only, and skip days with high-impact news **when calendar data exists for that day** (46.x). The
+button itself jumps to a random day by those settings and starts the replay there. A replay starts with at least 300 bars
+of history left of the cursor at the normal bar width (81.2).
+9.8 **News.** The News tab lists calendar events (time in the app zone, currency, impact, event, forecast, previous, actual
+when known) from the stored calendar (46.x); a click moves the chart to the event. The chart shows **clickable news marks**
+(dots by impact on the time axis, the existing news-bubbles plugin) when the chart setting "Show news on chart" is on; the
+setting lives in the chart settings (gear in row 2); in replay only events up to the cursor show; a click on a mark opens its
+card with an "Open in News" action.
+9.9 **Two searches.** (a) **The launcher** (Ctrl+K and the button in row 1): one input, results in groups (charts and
+markets, panels and windows, Lab, settings and help), each row with its action word; it opens any panel, window, setting or
+chart; ">" lists commands; no previews. (b) **The symbol search** (a click on the symbol in row 2): the structure of
+section 6 (category pills, Browse / Assets with sparkline, price and change / Details per source, Compare on chart), with
+the filters that make sense for the source (exchange, quote, spot / perps / futures only for crypto). Both close with Esc.
+9.10 **Checks.** "It works" means an e2e scenario per block that drives the real controls against the test build (for the
+stand: the same scenario on the smoke user). Screenshots at 1360×760 and 1920×1080 are named in the report and compared with
+the mockup screenshots by the planner. A control that is drawn but does nothing is a failed step.
