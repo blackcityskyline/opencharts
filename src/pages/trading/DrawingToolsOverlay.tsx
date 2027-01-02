@@ -58,7 +58,7 @@ const LINE_STYLES: Array<{ style: DrawingLineStyle; dash: string }> = [
 ];
 
 function Divider() {
-  return <div className="h-4 border-l border-border mx-0.5" />;
+  return <div className="h-4 border-l border-outline mx-0.5" />;
 }
 
 function IconButton({
@@ -78,7 +78,7 @@ function IconButton({
       title={title}
       onClick={onClick}
       className={cn(
-        "p-1 rounded hover:bg-secondary",
+        "p-1 rounded-control hover:bg-secondary",
         active ? "text-primary bg-primary/15" : "text-muted-foreground",
       )}
     >
@@ -97,8 +97,8 @@ function ColorSwatches({ current, onPick }: { current: string; onPick: (color: s
           title={c}
           onClick={() => onPick(c)}
           className={cn(
-            "h-4 w-4 rounded-full border",
-            current === c ? "ring-2 ring-primary border-transparent" : "border-border/60",
+            "icon-md rounded-pill border",
+            current === c ? "ring-2 ring-primary border-transparent" : "border-outline",
           )}
           style={{ backgroundColor: c }}
         />
@@ -117,11 +117,11 @@ function WidthButtons({ current, onPick }: { current: number; onPick: (w: number
           title={`${w}px`}
           onClick={() => onPick(w)}
           className={cn(
-            "px-1.5 py-1.5 rounded hover:bg-secondary",
+            "px-1.5 py-1.5 rounded-control hover:bg-secondary",
             current === w ? "bg-primary/15 text-primary" : "text-muted-foreground",
           )}
         >
-          <span className="block w-4 rounded-full bg-current" style={{ height: w }} />
+          <span className="block w-4 rounded-pill bg-current" style={{ height: w }} />
         </button>
       ))}
     </div>
@@ -144,7 +144,7 @@ function LineStyleButtons({
           title={style}
           onClick={() => onPick(style)}
           className={cn(
-            "px-1 py-1.5 rounded hover:bg-secondary",
+            "px-1 py-1.5 rounded-control hover:bg-secondary",
             current === style ? "bg-primary/15 text-primary" : "text-muted-foreground",
           )}
         >
@@ -176,10 +176,10 @@ export function DrawingFloatingToolbar({
 }: DrawingToolbarProps) {
   const patch = (p: Partial<DrawingLine>) => onUpdate({ ...drawing, ...p });
   return (
-    <div className="absolute top-2 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 px-2 py-1 rounded-lg bg-card border border-border shadow-xl">
+    <div className="absolute top-2 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 px-2 py-1 rounded-panel bg-card border border-outline shadow-xl">
       {drawing.type === "position" && onUseAsTrade && (
         <div
-          className="flex items-center gap-1 pr-1 border-r border-border"
+          className="flex items-center gap-1 pr-1 border-r border-outline"
           data-trade-state={drawing.tradeState ?? "drawn"}
           title={drawing.tradeError ?? undefined}
         >
@@ -189,7 +189,7 @@ export function DrawingFloatingToolbar({
           <button
             type="button"
             onClick={onUseAsTrade}
-            className="rounded border border-border px-1.5 py-0.5 text-[10px] text-foreground hover:bg-secondary"
+            className="rounded-control border border-outline px-1.5 py-0.5 text-[10px] text-foreground hover:bg-secondary"
           >
             Use as trade
           </button>
@@ -197,7 +197,7 @@ export function DrawingFloatingToolbar({
             <button
               type="button"
               onClick={onFillNow}
-              className="rounded border border-border px-1.5 py-0.5 text-[10px] text-foreground hover:bg-secondary"
+              className="rounded-control border border-outline px-1.5 py-0.5 text-[10px] text-foreground hover:bg-secondary"
             >
               Fill now
             </button>
@@ -218,7 +218,7 @@ export function DrawingFloatingToolbar({
         active={drawing.locked}
         onClick={() => patch({ locked: !drawing.locked })}
       >
-        {drawing.locked ? <Lock className="h-3.5 w-3.5" /> : <LockOpen className="h-3.5 w-3.5" />}
+        {drawing.locked ? <Lock className="icon-sm" /> : <LockOpen className="icon-sm" />}
       </IconButton>
       {ALERTABLE.has(drawing.type) && (
         <IconButton
@@ -226,17 +226,17 @@ export function DrawingFloatingToolbar({
           active={drawing.alertEnabled}
           onClick={() => patch({ alertEnabled: !drawing.alertEnabled })}
         >
-          <Bell className="h-3.5 w-3.5" />
+          <Bell className="icon-sm" />
         </IconButton>
       )}
       <IconButton title="Clone" onClick={onClone}>
-        <Copy className="h-3.5 w-3.5" />
+        <Copy className="icon-sm" />
       </IconButton>
       <IconButton title="Settings" onClick={onOpenSettings}>
-        <Settings2 className="h-3.5 w-3.5" />
+        <Settings2 className="icon-sm" />
       </IconButton>
       <IconButton title="Delete (Del)" onClick={onRemove}>
-        <Trash2 className="h-3.5 w-3.5" />
+        <Trash2 className="icon-sm" />
       </IconButton>
     </div>
   );
@@ -380,7 +380,7 @@ function FibLevelsRow({
             .filter((n) => Number.isFinite(n));
           if (levels.length > 0) patch({ fibLevels: levels });
         }}
-        className="bg-secondary text-xs rounded px-1.5 py-1 border border-border w-36"
+        className="bg-secondary text-xs rounded-control px-1.5 py-1 border border-outline w-36"
       />
     </SettingsRow>
   );
@@ -405,7 +405,7 @@ function NumRow({
           const v = Number.parseFloat(e.target.value);
           if (Number.isFinite(v)) onChange(v);
         }}
-        className="bg-secondary text-xs rounded px-1.5 py-1 border border-border w-28 text-right"
+        className="bg-secondary text-xs rounded-control px-1.5 py-1 border border-outline w-28 text-right"
       />
     </SettingsRow>
   );
@@ -458,7 +458,7 @@ function CoordinateInputs({
                     : (drawing.riskValue ?? drawing.riskPct ?? 1),
               })
             }
-            className="bg-secondary text-xs rounded px-1.5 py-1 border border-border"
+            className="bg-secondary text-xs rounded-control px-1.5 py-1 border border-outline"
           >
             <option value="percent">%</option>
             <option value="amount">$</option>
@@ -493,8 +493,8 @@ function TextFormatBar({
   patch: (p: Partial<DrawingLine>) => void;
 }) {
   const toggle =
-    "h-7 w-7 rounded border border-border flex items-center justify-center text-sm hover:bg-secondary";
-  const on = "bg-primary/20 text-primary border-primary/40";
+    "h-7 w-7 rounded-control border border-outline flex items-center justify-center text-sm hover:bg-secondary";
+  const on = "bg-primary/20 text-primary border-outline";
   return (
     <div className="flex items-center gap-1.5">
       <input
@@ -502,12 +502,12 @@ function TextFormatBar({
         value={drawing.color}
         onChange={(e) => patch({ color: e.target.value })}
         title="Text color"
-        className="h-7 w-9 cursor-pointer rounded bg-transparent border border-border p-0.5"
+        className="h-7 w-9 cursor-pointer rounded-control bg-transparent border border-outline p-0.5"
       />
       <select
         value={drawing.fontSize ?? 14}
         onChange={(e) => patch({ fontSize: Number.parseInt(e.target.value, 10) })}
-        className="h-7 rounded border border-border bg-secondary px-1.5 text-xs"
+        className="h-7 rounded-control border border-outline bg-secondary px-1.5 text-xs"
         title="Font size"
       >
         {FONT_SIZES.map((s) => (
@@ -561,7 +561,7 @@ function TextToggleRow({
         type="color"
         value={color || fallback}
         onChange={(e) => onColor(e.target.value)}
-        className="h-6 w-8 cursor-pointer rounded bg-transparent border border-border p-0.5"
+        className="h-6 w-8 cursor-pointer rounded-control bg-transparent border border-outline p-0.5"
       />
     </div>
   );
@@ -587,7 +587,7 @@ function TextSettings({
           fontWeight: drawing.bold ? 700 : 400,
           fontStyle: drawing.italic ? "italic" : "normal",
         }}
-        className="min-h-[120px] w-full resize-y rounded-md border border-border bg-secondary px-2.5 py-2 text-sm leading-relaxed focus:outline-none focus:ring-1 focus:ring-primary/40"
+        className="min-h-[120px] w-full resize-y rounded-control border border-outline bg-secondary px-2.5 py-2 text-sm leading-relaxed focus:outline-none focus:ring-1 focus:ring-primary/40"
       />
       <TextToggleRow
         label="Background"
@@ -680,19 +680,19 @@ function AlertSettingsSection({
         { value: "leave", label: "Leave" },
       ];
   return (
-    <div className="space-y-2 pt-1 border-t border-border/60">
+    <div className="space-y-2 pt-1 border-t border-outline">
       <SettingsRow label="Alert">
         <button
           type="button"
           onClick={() => patch({ alertEnabled: !drawing.alertEnabled })}
           className={cn(
-            "flex items-center gap-1 px-2 py-1 rounded text-xs",
+            "flex items-center gap-1 px-2 py-1 rounded-control text-xs",
             drawing.alertEnabled
               ? "bg-primary/20 text-primary"
               : "bg-secondary text-muted-foreground hover:text-foreground",
           )}
         >
-          <Bell className="h-3 w-3" />
+          <Bell className="icon-xs" />
           {drawing.alertEnabled ? "Remove alert" : "Add alert"}
         </button>
       </SettingsRow>
@@ -702,7 +702,7 @@ function AlertSettingsSection({
             aria-label="Alert condition"
             value={drawing.alertCondition ?? (isLine ? "" : "enter")}
             onChange={(e) => patch({ alertCondition: (e.target.value || undefined) as DrawingLine["alertCondition"] })}
-            className="bg-secondary text-xs rounded px-1.5 py-1 border border-border"
+            className="bg-secondary text-xs rounded-control px-1.5 py-1 border border-outline"
           >
             {options.map((option) => (
               <option key={option.value} value={option.value}>
@@ -722,7 +722,7 @@ function AlertSettingsSection({
                 resetPreview();
                 setDays(Number.parseInt(e.target.value, 10));
               }}
-              className="bg-secondary text-xs rounded px-1.5 py-1 border border-border"
+              className="bg-secondary text-xs rounded-control px-1.5 py-1 border border-outline"
             >
               {[1, 7, 30, 90].map((value) => (
                 <option key={value} value={value}>
@@ -738,7 +738,7 @@ function AlertSettingsSection({
                   .then(setPreview)
                   .catch((reason: unknown) => setError(String((reason as Error).message ?? reason)));
               }}
-              className="flex-1 rounded bg-secondary px-2 py-1 text-xs hover:bg-secondary/70"
+              className="flex-1 rounded-control bg-secondary px-2 py-1 text-xs hover:bg-secondary/70"
             >
               Preview
             </button>
@@ -759,7 +759,7 @@ function AlertSettingsSection({
                   setHistoryError(String((reason as Error).message ?? reason)),
                 );
             }}
-            className="w-full rounded bg-secondary px-2 py-1 text-xs hover:bg-secondary/70"
+            className="w-full rounded-control bg-secondary px-2 py-1 text-xs hover:bg-secondary/70"
           >
             Alert history
           </button>
@@ -793,9 +793,9 @@ function StyleTools({
   patch: (p: Partial<DrawingLine>) => void;
 }) {
   const templates = useDrawingTemplates();
-  const btn = "px-2 py-1 rounded text-xs bg-secondary hover:bg-secondary/70";
+  const btn = "px-2 py-1 rounded-control text-xs bg-secondary hover:bg-secondary/70";
   return (
-    <div className="space-y-2 pt-1 border-t border-border/60">
+    <div className="space-y-2 pt-1 border-t border-outline">
       <div className="flex items-center gap-2">
         <button type="button" className={btn} onClick={() => setTypeDefault(drawing.type, drawing)}>
           Set as default
@@ -821,7 +821,7 @@ function StyleTools({
               const t = templates.find((x) => x.name === e.target.value);
               if (t) patch(t.style);
             }}
-            className="bg-secondary text-xs rounded px-1.5 py-1 border border-border"
+            className="bg-secondary text-xs rounded-control px-1.5 py-1 border border-outline"
           >
             <option value="">Apply…</option>
             {templates.map((t) => (
@@ -851,7 +851,7 @@ export function DrawingSettingsDialog({
     <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/40">
       <div
         className={cn(
-          "rounded-lg bg-card border border-border shadow-2xl p-3 space-y-3",
+          "rounded-panel bg-card border border-outline shadow-2xl p-3 space-y-3",
           isText ? "w-80" : "w-64",
         )}
         style={drag.style}
@@ -861,15 +861,15 @@ export function DrawingSettingsDialog({
           className="flex cursor-grab select-none items-center justify-between active:cursor-grabbing"
         >
           <span className="flex items-center gap-1.5 text-sm font-semibold capitalize">
-            <GripVertical className="h-3.5 w-3.5 text-muted-foreground/60" />
+            <GripVertical className="icon-sm text-muted-foreground/60" />
             {drawing.type} settings
           </span>
           <button
             type="button"
             onClick={onClose}
-            className="p-1 rounded hover:bg-secondary text-muted-foreground"
+            className="p-1 rounded-control hover:bg-secondary text-muted-foreground"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="icon-sm" />
           </button>
         </div>
 
@@ -879,7 +879,7 @@ export function DrawingSettingsDialog({
           <LineStyleSection drawing={drawing} patch={patch} />
         )}
 
-        <div className="pt-1 border-t border-border/60" />
+        <div className="pt-1 border-t border-outline" />
         <CoordinateInputs drawing={drawing} patch={patch} />
 
         <SettingsRow label="Visibility">
@@ -892,7 +892,7 @@ export function DrawingSettingsDialog({
                   : { visibility: "all" },
               )
             }
-            className="bg-secondary text-xs rounded px-1.5 py-1 border border-border"
+            className="bg-secondary text-xs rounded-control px-1.5 py-1 border border-outline"
           >
             <option value="all">All timeframes</option>
             <option value="tf">Only {drawing.createdTf ?? currentTf}</option>
@@ -910,22 +910,22 @@ export function DrawingSettingsDialog({
 
         <StyleTools drawing={drawing} patch={patch} />
 
-        <div className="flex items-center justify-between pt-1 border-t border-border">
+        <div className="flex items-center justify-between pt-1 border-t border-outline">
           <button
             type="button"
             onClick={() => {
               onRemove();
               onClose();
             }}
-            className="flex items-center gap-1.5 px-2 py-1 rounded text-xs text-destructive hover:bg-destructive/10"
+            className="flex items-center gap-1.5 px-2 py-1 rounded-control text-xs text-destructive hover:bg-destructive/10"
           >
-            <Trash2 className="h-3 w-3" />
+            <Trash2 className="icon-xs" />
             Delete
           </button>
           <button
             type="button"
             onClick={onClose}
-            className="px-3 py-1 rounded text-xs bg-primary text-primary-foreground hover:opacity-90"
+            className="px-3 py-1 rounded-control text-xs bg-primary text-primary-foreground hover:opacity-90"
           >
             Done
           </button>
@@ -972,7 +972,7 @@ function MenuItem({
         danger ? "text-destructive" : "text-foreground",
       )}
     >
-      <Icon className="h-3.5 w-3.5" />
+      <Icon className="icon-sm" />
       {label}
     </button>
   );
@@ -1006,7 +1006,7 @@ export function DrawingContextMenu({
         onClick={onClose}
       />
       <div
-        className="fixed z-40 w-44 rounded-md bg-card border border-border shadow-2xl py-1"
+        className="fixed z-40 w-44 rounded-control bg-card border border-outline shadow-2xl py-1"
         style={{ left: x, top: y }}
       >
         {drawing.type === "position" && onUseAsTrade && (
@@ -1035,7 +1035,7 @@ export function DrawingContextMenu({
             onClick={act(onToggleAlert)}
           />
         )}
-        <div className="my-1 border-t border-border/60" />
+        <div className="my-1 border-t border-outline" />
         <MenuItem icon={Trash2} label="Delete" danger onClick={act(onRemove)} />
       </div>
     </>
@@ -1061,7 +1061,7 @@ export function DeleteAlertChoice({
         role="dialog"
         aria-modal="true"
         aria-label="Delete drawing with alert"
-        className="w-80 space-y-3 rounded-lg border border-border bg-card p-4 shadow-2xl"
+        className="w-80 space-y-3 rounded-panel border border-outline bg-card p-4 shadow-2xl"
       >
         <h3 className="text-sm font-semibold">Delete this drawing?</h3>
         <p className="text-xs text-muted-foreground">
@@ -1072,21 +1072,21 @@ export function DeleteAlertChoice({
           <button
             type="button"
             onClick={onDetachAlert}
-            className="rounded bg-primary px-3 py-1.5 text-xs text-primary-foreground hover:opacity-90"
+            className="rounded-control bg-primary px-3 py-1.5 text-xs text-primary-foreground hover:opacity-90"
           >
             Detach alert and keep it armed
           </button>
           <button
             type="button"
             onClick={onDeleteAlert}
-            className="rounded bg-destructive/20 px-3 py-1.5 text-xs text-destructive hover:bg-destructive/30"
+            className="rounded-control bg-destructive/20 px-3 py-1.5 text-xs text-destructive hover:bg-destructive/30"
           >
             Delete alert and drawing
           </button>
           <button
             type="button"
             onClick={onCancel}
-            className="rounded px-3 py-1.5 text-xs text-muted-foreground hover:bg-secondary"
+            className="rounded-control px-3 py-1.5 text-xs text-muted-foreground hover:bg-secondary"
           >
             Cancel
           </button>

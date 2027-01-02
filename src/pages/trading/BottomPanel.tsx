@@ -31,7 +31,8 @@ import {
   closePosition as closeBrokerPosition,
 } from "../../lib/position-actions.ts";
 import { journalApi, type JournalTrade } from "../../ocd/journal.ts";
-import { OPEN_CHART_SETTINGS } from "./settings-event.ts";
+import { OPEN_CHART_SETTINGS, openOrderTicket } from "./settings-event.ts";
+import { EmptyState } from "../../components/ui/empty-state.tsx";
 
 type TradingActionError = {
   error?: { message?: string };
@@ -444,12 +445,12 @@ export function BottomPanel({
   return (
     <div
       data-testid="bottom-panel"
-      className="border-t border-border/40 flex flex-col shrink-0 bg-card max-h-[150px] md:max-h-none"
+      className="border-t border-outline flex flex-col shrink-0 bg-card max-h-[150px] md:max-h-none"
       // The header never shrinks away: dragging past it folds only the body.
       style={{ height, minHeight: 28 }}
     >
       {/* Tab bar — tabs scroll, the tool row stays put on the right */}
-      <div className="flex h-7 items-center border-b border-border bg-card text-xs shrink-0">
+      <div className="flex h-7 items-center border-b border-outline bg-card text-xs shrink-0">
         <ScrollHint
           wrapperClassName="flex-1 min-w-0"
           className="flex h-full items-center gap-0.5 px-2"
@@ -459,16 +460,16 @@ export function BottomPanel({
             key={t.key}
             onClick={() => onTabChange(t.key)}
             className={cn(
-              "flex items-center gap-1 px-2.5 py-1 rounded shrink-0 whitespace-nowrap",
+              "flex items-center gap-1 px-2.5 py-1 rounded-control shrink-0 whitespace-nowrap",
               tab === t.key
                 ? "bg-card text-foreground shadow-sm"
                 : "text-muted-foreground hover:text-foreground",
             )}
           >
-            <t.icon className="h-3 w-3" />
+            <t.icon className="icon-xs" />
             <span className="hidden md:inline">{t.label}</span>
             {t.count !== undefined && t.count > 0 && (
-              <span className="bg-primary text-primary-foreground rounded-full px-1.5 text-[9px]">
+              <span className="bg-primary text-primary-foreground rounded-pill px-1.5 text-[9px]">
                 {t.count}
               </span>
             )}
@@ -516,30 +517,25 @@ export function BottomPanel({
           tab === "history" ||
           tab === "transactions") &&
         (brokerNoAccount || brokerBlockReason) ? (
-          <div className="flex h-full items-center justify-center gap-2 p-2 text-xs text-muted-foreground">
-            {brokerNoAccount ? (
-              <>
-                <span>no trading account</span>
-                <button
-                  type="button"
-                  className="rounded border border-border px-2 py-0.5 text-foreground hover:border-primary"
-                  onClick={() =>
-                    window.dispatchEvent(
-                      new CustomEvent(OPEN_CHART_SETTINGS, {
-                        detail: "accounts",
-                        cancelable: true,
-                      }),
-                    )
-                  }
-                  aria-label="Trading accounts"
-                >
-                  Accounts
-                </button>
-              </>
-            ) : (
+          brokerNoAccount ? (
+            <EmptyState
+              sentence="No trading account."
+              action={{
+                label: "Open Trading accounts",
+                onClick: () =>
+                  window.dispatchEvent(
+                    new CustomEvent(OPEN_CHART_SETTINGS, {
+                      detail: "accounts",
+                      cancelable: true,
+                    }),
+                  ),
+              }}
+            />
+          ) : (
+            <div className="flex h-full items-center justify-center p-2 text-xs text-muted-foreground">
               <span role="status">{brokerBlockReason}</span>
-            )}
-          </div>
+            </div>
+          )
         ) : (
           <>
         {tab === "positions" && (
@@ -663,7 +659,12 @@ function OcdTradeHistory({ accountIds }: { accountIds: string[] }) {
   if (trades === null)
     return <p className="p-2 text-xs text-muted-foreground">Loading...</p>;
   if (trades.length === 0)
-    return <p className="p-2 text-xs text-muted-foreground">No trade history yet</p>;
+    return (
+      <EmptyState
+        sentence="No trade history yet."
+        action={{ label: "Open order ticket", onClick: openOrderTicket }}
+      />
+    );
   return (
     <table className="w-full text-[11px]">
       <thead className="sticky top-0 bg-card z-10">
@@ -783,7 +784,12 @@ function OcdTransactions({ accountIds }: { accountIds: string[] }) {
   if (rows === null)
     return <p className="p-2 text-xs text-muted-foreground">Loading...</p>;
   if (rows.length === 0)
-    return <p className="p-2 text-xs text-muted-foreground">No transactions yet</p>;
+    return (
+      <EmptyState
+        sentence="No transactions yet."
+        action={{ label: "Open order ticket", onClick: openOrderTicket }}
+      />
+    );
   return (
     <table className="w-full text-[11px]">
       <thead className="sticky top-0 bg-card z-10">
@@ -825,9 +831,6 @@ function TradeHistoryTable({ accountId }: { accountId: string | null }) {
   const trades: ClosedWithPlatformFee[] = closedData?.data || [];
   const showPlatformFee = trades.some((t) => t.platformFee !== undefined);
   const totalPages = closedData?.totalPages || 1;
-  const accounts = useTradingStore((s) => s.accounts as AccountOption[]);
-  const activeAccount = accounts.find((account) => account.id === accountId);
-
   const prevAccRef = useRef(accountId);
   useEffect(() => {
     if (prevAccRef.current !== accountId) {
@@ -837,11 +840,7 @@ function TradeHistoryTable({ accountId }: { accountId: string | null }) {
   }, [accountId]);
 
   if (!accountId)
-    return (
-      <div className="flex items-center justify-center h-full text-muted-foreground text-xs">
-        Select an account
-      </div>
-    );
+    return <EmptyState sentence="Select an account." />;
   if (isLoading)
     return (
       <div className="flex items-center justify-center h-full text-muted-foreground text-xs">
@@ -850,10 +849,10 @@ function TradeHistoryTable({ accountId }: { accountId: string | null }) {
     );
   if (trades.length === 0)
     return (
-      <div className="flex items-center justify-center h-full text-muted-foreground text-xs">
-        No trade history yet
-        {activeAccount ? ` for ${activeAccount.label || accountId?.slice(0, 8)}` : ""}
-      </div>
+      <EmptyState
+        sentence="No trade history yet."
+        action={{ label: "Open order ticket", onClick: openOrderTicket }}
+      />
     );
 
   return (
@@ -915,11 +914,11 @@ function TradeHistoryTable({ accountId }: { accountId: string | null }) {
         </tbody>
       </table>
       {totalPages > 1 && (
-        <div className="flex items-center justify-center gap-2 py-1 border-t border-border text-[10px]">
+        <div className="flex items-center justify-center gap-2 py-1 border-t border-outline text-[10px]">
           <button
             onClick={() => setPage(Math.max(1, page - 1))}
             disabled={page <= 1}
-            className="px-1.5 py-0.5 rounded bg-secondary hover:bg-secondary/80 disabled:opacity-40"
+            className="px-1.5 py-0.5 rounded-control bg-secondary hover:bg-secondary/80 disabled:opacity-40"
           >
             Prev
           </button>
@@ -929,7 +928,7 @@ function TradeHistoryTable({ accountId }: { accountId: string | null }) {
           <button
             onClick={() => setPage(Math.min(totalPages, page + 1))}
             disabled={page >= totalPages}
-            className="px-1.5 py-0.5 rounded bg-secondary hover:bg-secondary/80 disabled:opacity-40"
+            className="px-1.5 py-0.5 rounded-control bg-secondary hover:bg-secondary/80 disabled:opacity-40"
           >
             Next
           </button>

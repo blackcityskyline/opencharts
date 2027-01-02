@@ -106,7 +106,7 @@ function MenuRow({
       disabled={disabled}
       className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-secondary disabled:opacity-40 disabled:hover:bg-transparent"
     >
-      <span className="flex h-3.5 w-3.5 items-center justify-center text-muted-foreground">
+      <span className="flex icon-sm items-center justify-center text-muted-foreground">
         {icon}
       </span>
       <span className="truncate">{label}</span>
@@ -118,7 +118,7 @@ function AutosaveRow({ enabled, onToggle }: { enabled: boolean; onToggle: () => 
   return (
     <div className="flex items-center justify-between px-3 py-1.5">
       <div className="flex items-center gap-2 text-xs text-foreground">
-        <CloudUpload className="h-3.5 w-3.5 text-muted-foreground" />
+        <CloudUpload className="icon-sm text-muted-foreground" />
         Autosave
       </div>
       <button
@@ -127,13 +127,13 @@ function AutosaveRow({ enabled, onToggle }: { enabled: boolean; onToggle: () => 
         aria-checked={enabled}
         onClick={onToggle}
         className={cn(
-          "inline-flex h-4 w-8 shrink-0 cursor-pointer items-center rounded-full border-0 p-0 transition-colors",
+          "inline-flex h-4 w-8 shrink-0 cursor-pointer items-center rounded-pill border-0 p-0 transition-colors",
           enabled ? "bg-primary" : "bg-secondary",
         )}
       >
         <span
           className={cn(
-            "inline-block h-3 w-3 rounded-full bg-white shadow transition-transform",
+            "inline-block icon-xs rounded-pill bg-white shadow transition-transform",
             enabled ? "translate-x-[18px]" : "translate-x-[2px]",
           )}
         />
@@ -148,7 +148,7 @@ function AddTemplateRow({ onAdd }: { onAdd: (name: string) => void }) {
   if (!adding) {
     return (
       <MenuRow
-        icon={<Plus className="h-3.5 w-3.5" />}
+        icon={<Plus className="icon-sm" />}
         label="Add template"
         onClick={() => setAdding(true)}
       />
@@ -172,7 +172,7 @@ function AddTemplateRow({ onAdd }: { onAdd: (name: string) => void }) {
         }}
         onBlur={commit}
         placeholder="Template name…"
-        className="w-full rounded border border-border bg-transparent px-2 py-1 text-xs text-foreground outline-none focus:border-primary"
+        className="w-full rounded-control border border-outline bg-transparent px-2 py-1 text-xs text-foreground outline-none focus:border-outline"
       />
     </div>
   );
@@ -202,8 +202,8 @@ function TemplateList({
             onClick={() => onApply(t)}
             className="flex min-w-0 flex-1 items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-secondary"
           >
-            <span className="flex h-3.5 w-3.5 items-center justify-center text-primary">
-              {t.name === activeName && <Check className="h-3.5 w-3.5" />}
+            <span className="flex icon-sm items-center justify-center text-primary">
+              {t.name === activeName && <Check className="icon-sm" />}
             </span>
             <span className="truncate">{t.name}</span>
           </button>
@@ -213,7 +213,7 @@ function TemplateList({
               title={`Delete "${t.name}"`}
               className="px-2 text-red-400/70 hover:text-red-400"
             >
-              <Trash2 className="h-3.5 w-3.5" />
+              <Trash2 className="icon-sm" />
             </button>
           )}
         </div>
@@ -274,13 +274,13 @@ export function ChartTemplatesMenu({
         onClick={() => setOpen((v) => !v)}
         title="Chart layout templates"
         className={cn(
-          "flex items-center gap-1 rounded px-2 py-1 text-xs transition-colors",
+          "flex items-center gap-1 rounded-control px-2 py-1 text-xs transition-colors",
           open ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground",
         )}
       >
-        <CloudUpload className="h-3.5 w-3.5" />
+        <CloudUpload className="icon-sm" />
         <span className="hidden max-w-[110px] truncate lg:inline">{activeName || "Templates"}</span>
-        <ChevronDown className={cn("h-3 w-3 transition-transform", open && "rotate-180")} />
+        <ChevronDown className={cn("icon-xs transition-transform", open && "rotate-180")} />
       </button>
 
       {open && (
@@ -288,7 +288,7 @@ export function ChartTemplatesMenu({
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
           <div
             className={cn(
-              "absolute right-0 z-50 w-60 overflow-y-auto rounded-lg border border-border bg-card/95 py-1 shadow-2xl backdrop-blur-xl",
+              "absolute right-0 z-50 w-60 overflow-y-auto rounded-panel border border-outline bg-card/95 py-1 shadow-2xl backdrop-blur-xl",
               placement === "up" ? "bottom-full mb-1 max-h-[60vh]" : "top-full mt-1",
             )}
           >
@@ -301,7 +301,7 @@ export function ChartTemplatesMenu({
             />
             <AddTemplateRow onAdd={addTemplate} />
             <MenuRow
-              icon={<Save className="h-3.5 w-3.5" />}
+              icon={<Save className="icon-sm" />}
               label={activeName ? `Save "${activeName}"` : "Save template"}
               disabled={!activeName || autosave}
               onClick={() => {
@@ -310,11 +310,11 @@ export function ChartTemplatesMenu({
               }}
             />
             <MenuRow
-              icon={<Trash2 className="h-3.5 w-3.5" />}
+              icon={<Trash2 className="icon-sm" />}
               label={manageMode ? "Done managing" : "Manage templates…"}
               onClick={() => setManageMode((v) => !v)}
             />
-            <div className="my-1 border-t border-border" />
+            <div className="my-1 border-t border-outline" />
             <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
               Recently used
             </div>

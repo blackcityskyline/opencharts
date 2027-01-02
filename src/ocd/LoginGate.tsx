@@ -211,7 +211,7 @@ export function OcdLoginGate({ children, baseUrl = "" }: OcdLoginGateProps) {
       ) : (
         <form
           onSubmit={(event) => void submit(event)}
-          className="w-80 space-y-3 rounded-lg border border-border bg-card p-5 shadow-lg"
+          className="w-80 space-y-3 rounded-panel border border-outline bg-card p-5 shadow-lg"
         >
           <h1 className="text-sm font-semibold">Sign in</h1>
           <p className="text-xs text-muted-foreground">

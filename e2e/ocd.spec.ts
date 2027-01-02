@@ -696,7 +696,9 @@ test("the design language comes from central tokens and saves screenshots", asyn
     await page.setViewportSize({ width, height });
     await expect(page.locator("[data-chart-surface]")).toBeVisible({ timeout: 60_000 });
     const tokens = await page.evaluate(() => {
-      const style = getComputedStyle(document.documentElement);
+      // 61.1/80.4: the terminal's tokens are scoped to the `.opencharts` root.
+      const root = document.querySelector(".opencharts") ?? document.documentElement;
+      const style = getComputedStyle(root);
       return {
         control: style.getPropertyValue("--radius-control").trim(),
         panel: style.getPropertyValue("--radius-panel").trim(),

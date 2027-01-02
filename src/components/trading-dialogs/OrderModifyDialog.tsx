@@ -134,19 +134,19 @@ export function OrderModifyDialog({ order, onClose, onSaved, tick }: OrderModify
     <>
       <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm" onClick={onClose} />
       <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-        <div className="w-full max-w-sm bg-card border border-border rounded-xl shadow-2xl overflow-hidden">
+        <div className="w-full max-w-sm bg-card border border-outline rounded-panel shadow-2xl overflow-hidden">
           <div
             className={cn(
               "px-5 py-3 border-b flex items-center justify-between",
-              order.side === "BUY" ? "bg-buy/10 border-buy/20" : "bg-sell/10 border-sell/20",
+              order.side === "BUY" ? "bg-buy/10 border-outline" : "bg-sell/10 border-outline",
             )}
           >
             <h3 className="text-sm font-semibold flex items-center gap-2">
-              <SlidersHorizontal className="h-4 w-4" />
+              <SlidersHorizontal className="icon-md" />
               Modify {order.side} {order.type} — {order.symbolName}
             </h3>
             <button onClick={onClose} className="text-muted-foreground hover:text-foreground">
-              <X className="h-4 w-4" />
+              <X className="icon-md" />
             </button>
           </div>
 
@@ -221,7 +221,7 @@ export function OrderModifyDialog({ order, onClose, onSaved, tick }: OrderModify
             )}
           </div>
 
-          <div className="px-5 py-3 border-t border-border/40 flex gap-2">
+          <div className="px-5 py-3 border-t border-outline flex gap-2">
             <Button variant="outline" className="flex-1" onClick={onClose}>
               Cancel
             </Button>

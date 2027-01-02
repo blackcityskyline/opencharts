@@ -372,7 +372,7 @@ function GenericOrderPanel({
   if (noBrokerAccount) {
     return (
       <div className="flex flex-col h-full" data-testid="order-form">
-        <div className="flex items-center justify-between px-3 py-2 border-b border-border/60 bg-card">
+        <div className="flex items-center justify-between px-3 py-2 border-b border-outline bg-card">
           <div className="flex items-center gap-1.5">
             <TradingLockControl variant="panel" />
             <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
@@ -382,19 +382,19 @@ function GenericOrderPanel({
           <span className="text-xs font-semibold">{symbol}</span>
         </div>
         <div className="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center">
-          <p className="text-xs text-muted-foreground">no trading account</p>
+          <p className="text-xs text-muted-foreground">No trading account.</p>
           <Button
             type="button"
             variant="outline"
             size="sm"
-            aria-label="Trading accounts"
+            aria-label="Open Trading accounts"
             onClick={() =>
               window.dispatchEvent(
                 new CustomEvent(OPEN_CHART_SETTINGS, { detail: "accounts", cancelable: true }),
               )
             }
           >
-            Accounts
+            Open Trading accounts
           </Button>
         </div>
       </div>
@@ -403,7 +403,7 @@ function GenericOrderPanel({
 
   return (
     <div className="flex flex-col h-full" data-testid="order-form">
-      <div className="flex items-center justify-between px-3 py-2 border-b border-border/60 bg-card">
+      <div className="flex items-center justify-between px-3 py-2 border-b border-outline bg-card">
         <div className="flex items-center gap-1.5">
           <TradingLockControl variant="panel" />
           <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
@@ -414,10 +414,10 @@ function GenericOrderPanel({
           <button
             onClick={onToggleMute}
             className={cn(
-              "flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-medium border transition-colors",
+              "flex items-center gap-1 px-1.5 py-0.5 rounded-control text-[9px] font-medium border transition-colors",
               !soundMuted
-                ? "bg-accent/15 text-accent border-accent/30"
-                : "text-muted-foreground border-border hover:bg-secondary",
+                ? "bg-accent/15 text-accent border-outline"
+                : "text-muted-foreground border-outline hover:bg-secondary",
             )}
             title={soundMuted ? "Unmute trade sounds" : "Mute trade sounds"}
           >
@@ -426,10 +426,10 @@ function GenericOrderPanel({
           <button
             onClick={onToggleOneClick}
             className={cn(
-              "flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-medium border transition-colors",
+              "flex items-center gap-1 px-1.5 py-0.5 rounded-control text-[9px] font-medium border transition-colors",
               oneClick
-                ? "bg-buy/15 text-buy border-buy/30"
-                : "text-muted-foreground border-border hover:bg-secondary",
+                ? "bg-buy/15 text-buy border-outline"
+                : "text-muted-foreground border-outline hover:bg-secondary",
             )}
             title="One-click trading: skip confirmation for market orders"
           >
@@ -452,7 +452,7 @@ function GenericOrderPanel({
               onChange={(event) => {
                 tradingStore.select([event.target.value]);
               }}
-              className="mt-1 w-full rounded border border-border bg-transparent px-2 py-1 text-xs"
+              className="mt-1 w-full rounded-control border border-outline bg-transparent px-2 py-1 text-xs"
             >
               {brokerAccounts.map((account) => (
                 <option key={account.id} value={account.id}>
@@ -473,7 +473,7 @@ function GenericOrderPanel({
             onClick={() => setSide("BUY")}
             className="text-xs"
           >
-            <TrendingUp className="h-3 w-3 mr-1" />
+            <TrendingUp className="icon-xs mr-1" />
             BUY {tick ? formatNumber(tick.ask, 5) : ""}
           </Button>
           <Button
@@ -482,7 +482,7 @@ function GenericOrderPanel({
             onClick={() => setSide("SELL")}
             className="text-xs"
           >
-            <TrendingDown className="h-3 w-3 mr-1" />
+            <TrendingDown className="icon-xs mr-1" />
             SELL {tick ? formatNumber(tick.bid, 5) : ""}
           </Button>
         </div>
@@ -498,9 +498,9 @@ function GenericOrderPanel({
                 key={t}
                 onClick={() => setOrderType(t)}
                 className={cn(
-                  "px-1 py-1 text-[10px] rounded border border-border",
+                  "px-1 py-1 text-[10px] rounded-control border border-outline",
                   t === orderType
-                    ? "bg-primary text-primary-foreground border-primary"
+                    ? "bg-primary text-primary-foreground border-outline"
                     : "hover:bg-secondary",
                 )}
               >
@@ -520,9 +520,9 @@ function GenericOrderPanel({
               onClick={() =>
                 setQuantity((v) => String(Math.max(0.01, parseFloat(v) - 0.01).toFixed(2)))
               }
-              className="px-2 py-1 rounded bg-secondary hover:bg-border"
+              className="px-2 py-1 rounded-control bg-secondary hover:bg-border"
             >
-              <Minus className="h-3 w-3" />
+              <Minus className="icon-xs" />
             </button>
             <input
               type="number"
@@ -534,9 +534,9 @@ function GenericOrderPanel({
             />
             <button
               onClick={() => setQuantity((v) => String((parseFloat(v) + 0.01).toFixed(2)))}
-              className="px-2 py-1 rounded bg-secondary hover:bg-border"
+              className="px-2 py-1 rounded-control bg-secondary hover:bg-border"
             >
-              <Plus className="h-3 w-3" />
+              <Plus className="icon-xs" />
             </button>
           </div>
           <div className="flex gap-1 mt-1">
@@ -545,7 +545,7 @@ function GenericOrderPanel({
                 key={q}
                 onClick={() => setQuantity(String(q))}
                 className={cn(
-                  "flex-1 text-[10px] py-0.5 rounded border border-border",
+                  "flex-1 text-[10px] py-0.5 rounded-control border border-outline",
                   parseFloat(quantity) === q ? "bg-secondary" : "hover:bg-secondary/50",
                 )}
               >
@@ -635,9 +635,9 @@ function GenericOrderPanel({
             riskPct > 5 ? "text-destructive" : riskPct > 2 ? "text-warning" : "text-buy";
 
           return (
-            <div className="rounded p-2 text-[10px] space-y-1 border border-border/50">
+            <div className="rounded-control p-2 text-[10px] space-y-1 border border-outline">
               <div className="flex items-center gap-1 mb-1">
-                <AlertTriangle className={cn("h-3 w-3", riskColor)} />
+                <AlertTriangle className={cn("icon-xs", riskColor)} />
                 <span className="font-semibold text-[10px] uppercase tracking-wider text-muted-foreground">
                   Risk Analysis
                 </span>
@@ -685,7 +685,7 @@ function GenericOrderPanel({
 
         {/* Margin info */}
         {symbolInfo && tick && (
-          <div className="rounded p-2 text-[10px] space-y-1 border border-border/60">
+          <div className="rounded-control p-2 text-[10px] space-y-1 border border-outline">
             <div className="flex justify-between">
               <span className="text-muted-foreground">Contract Size</span>
               <span>{symbolInfo.contractSize?.toLocaleString()}</span>
@@ -711,7 +711,7 @@ function GenericOrderPanel({
         )}
 
         {isDemo && (
-          <div className="bg-amber-500/10 border border-amber-500/30 rounded p-2 text-center">
+          <div className="bg-amber-500/10 border border-outline rounded-control p-2 text-center">
             <p className="text-amber-400 text-[10px] font-semibold uppercase tracking-wider">
               Demo Mode
             </p>
@@ -724,7 +724,7 @@ function GenericOrderPanel({
         {disabledReason && (
           <p
             role="status"
-            className="text-xs mt-1 p-1.5 rounded bg-warning/10 text-warning border border-warning/30"
+            className="text-xs mt-1 p-1.5 rounded-control bg-warning/10 text-warning border border-outline"
           >
             {disabledReason}
           </p>
@@ -757,14 +757,14 @@ function GenericOrderPanel({
         </Button>
 
         {(submitError || placeOrder.isError) && (
-          <p className="text-destructive text-xs mt-1 p-1.5 bg-destructive/10 rounded">
+          <p className="text-destructive text-xs mt-1 p-1.5 bg-destructive/10 rounded-control">
             {submitError ||
               (placeOrder.error as { message?: string } | null)?.message ||
               "Order failed"}
           </p>
         )}
         {placeOrder.isSuccess && !serverRoute && (
-          <p className="text-buy text-xs mt-1 p-1.5 bg-buy/10 rounded">Order placed successfully</p>
+          <p className="text-buy text-xs mt-1 p-1.5 bg-buy/10 rounded-control">Order placed successfully</p>
         )}
       </div>
     </div>

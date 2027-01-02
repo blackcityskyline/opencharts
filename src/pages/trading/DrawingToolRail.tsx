@@ -123,11 +123,11 @@ function RailButton({
       aria-label={title}
       onClick={onClick}
       className={cn(
-        "p-1.5 rounded hover:bg-secondary",
+        "p-1.5 rounded-control hover:bg-secondary",
         active ? "bg-primary/20 text-primary" : "text-muted-foreground",
       )}
     >
-      <Icon className="h-4 w-4" />
+      <Icon className="icon-md" />
     </button>
   );
 }
@@ -165,14 +165,14 @@ function RailGroup({
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={onToggle}
-        className="-ml-1 rounded p-0.5 text-muted-foreground/50 hover:text-foreground"
+        className="-ml-1 rounded-control p-0.5 text-muted-foreground/50 hover:text-foreground"
       >
         <ChevronDown className={cn("h-2.5 w-2.5", orientation === "left" && "-rotate-90")} />
       </button>
       {open && (
         <div
           className={cn(
-            "absolute z-30 min-w-[180px] rounded-md bg-card border border-border shadow-xl py-1",
+            "absolute z-30 min-w-[180px] rounded-control bg-card border border-outline shadow-xl py-1",
             orientation === "left" ? "left-full top-0 ml-1" : "top-full left-0 mt-1",
           )}
         >
@@ -186,7 +186,7 @@ function RailGroup({
                 activeTool === t.tool && "bg-secondary text-primary",
               )}
             >
-              <t.icon className="h-3.5 w-3.5 shrink-0" />
+              <t.icon className="icon-sm shrink-0" />
               {t.label}
             </button>
           ))}
@@ -273,9 +273,9 @@ export function DrawingToolRail({
         aria-label="Show drawing tools"
         onClick={() => setHidden(false)}
         style={drag.style}
-        className="absolute left-1 top-1 z-20 rounded-md border border-border bg-card/90 p-1.5 text-muted-foreground backdrop-blur-sm hover:text-primary"
+        className="absolute left-1 top-1 z-20 rounded-control border border-outline bg-card/90 p-1.5 text-muted-foreground backdrop-blur-sm hover:text-primary"
       >
-        <PenTool className="h-4 w-4" />
+        <PenTool className="icon-md" />
       </button>
     );
   }
@@ -286,7 +286,7 @@ export function DrawingToolRail({
       ref={ref}
       style={drag.style}
       className={cn(
-        "absolute left-1 top-1 z-20 flex items-center gap-0.5 rounded-md bg-card/90 border border-border p-0.5 backdrop-blur-sm",
+        "absolute left-1 top-1 z-20 flex items-center gap-0.5 rounded-control bg-card/90 border border-outline p-0.5 backdrop-blur-sm",
         vertical ? "flex-col" : "flex-row",
       )}
     >
@@ -295,7 +295,7 @@ export function DrawingToolRail({
         title="Drag to move"
         className="flex cursor-move justify-center px-0.5 py-0.5 text-muted-foreground/50 hover:text-muted-foreground"
       >
-        <GripVertical className={cn("h-3.5 w-3.5", !vertical && "rotate-90")} />
+        <GripVertical className={cn("icon-sm", !vertical && "rotate-90")} />
       </div>
       <RailButton
         icon={MousePointer2}
@@ -318,7 +318,7 @@ export function DrawingToolRail({
           onSelect={select}
         />
       ))}
-      <div className={cn("border-border/50", vertical ? "w-full border-t" : "h-4 border-l")} />
+      <div className={cn("border-outline", vertical ? "w-full border-t" : "h-4 border-l")} />
       <RailButton
         icon={vertical ? Rows3 : Columns3}
         title={vertical ? "Dock toolbar to the top" : "Dock toolbar to the left"}

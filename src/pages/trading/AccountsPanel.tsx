@@ -10,6 +10,7 @@
 
 import { useEffect, useState } from "react";
 import { Button } from "../../components/ui/button.tsx";
+import { EmptyState } from "../../components/ui/empty-state.tsx";
 import { ocdBaseUrl } from "../../ocd/alerts.ts";
 import { tradingApi, type TradingAccountSummary } from "../../ocd/trading.ts";
 import { OPEN_CHART_SETTINGS } from "./settings-event.ts";
@@ -54,14 +55,28 @@ export function AccountsPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }) 
   if (error) return <p className="p-3 text-xs text-destructive">{error}</p>;
   if (accounts === null) return <p className="p-3 text-xs text-muted-foreground">Loading accounts…</p>;
   if (accounts.length === 0) {
-    return <p className="p-3 text-xs text-muted-foreground">No trading accounts yet.</p>;
+    return (
+      <EmptyState
+        sentence="No trading account."
+        action={{
+          label: "Open Trading accounts",
+          onClick: () =>
+            window.dispatchEvent(
+              new CustomEvent(OPEN_CHART_SETTINGS, {
+                detail: "accounts",
+                cancelable: true,
+              }),
+            ),
+        }}
+      />
+    );
   }
 
   return (
     <div className="overflow-auto p-2">
       <table className="w-full text-left text-[11px]">
         <thead className="text-muted-foreground">
-          <tr className="border-b border-border">
+          <tr className="border-b border-outline">
             {[
               "Name",
               "Company",
@@ -88,13 +103,13 @@ export function AccountsPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }) 
             const currency = account.currency ?? null;
             const connected = account.connected === true;
             return (
-              <tr key={account.id} data-account-row={account.id} className="border-b border-border/60">
+              <tr key={account.id} data-account-row={account.id} className="border-b border-outline">
                 <td className="px-2 py-1 font-medium text-foreground">{account.label}</td>
                 <td className="px-2 py-1">{account.broker || account.platform}</td>
                 <td className="whitespace-nowrap px-2 py-1">
                   {account.mode}
                   {account.mode === "live" && (
-                    <span className="ml-1 rounded border border-amber-500/40 px-1 text-[10px] text-amber-500">
+                    <span className="ml-1 rounded-control border border-outline px-1 text-[10px] text-amber-500">
                       read-only
                     </span>
                   )}

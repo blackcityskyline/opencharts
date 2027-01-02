@@ -63,8 +63,8 @@ export function NewsOverlay({
         >
           <div
             className={cn(
-              "w-[calc(100vw-2rem)] sm:w-[280px] rounded-lg shadow-2xl border overflow-hidden",
-              "bg-secondary border-border text-foreground",
+              "w-[calc(100vw-2rem)] sm:w-[280px] rounded-panel shadow-2xl border overflow-hidden",
+              "bg-secondary border-outline text-foreground",
             )}
           >
             <div
@@ -91,7 +91,7 @@ export function NewsOverlay({
                   onClick={() => setNewsPopup(null)}
                   className="text-muted-foreground hover:text-foreground p-0.5"
                 >
-                  <X className="h-3.5 w-3.5" />
+                  <X className="icon-sm" />
                 </button>
               </div>
               <p className="text-[11px] text-muted-foreground mb-3">
@@ -126,10 +126,10 @@ export function NewsOverlay({
                   </span>
                 </div>
               </div>
-              <div className="mt-2.5 pt-2 border-t border-border/40 flex items-center gap-1.5 text-[10px] text-muted-foreground">
+              <div className="mt-2.5 pt-2 border-t border-outline flex items-center gap-1.5 text-[10px] text-muted-foreground">
                 <span
                   className={cn(
-                    "inline-flex items-center gap-1 px-1.5 py-0.5 rounded font-semibold text-[9px]",
+                    "inline-flex items-center gap-1 px-1.5 py-0.5 rounded-control font-semibold text-[9px]",
                     newsPopup.event.impact === "high"
                       ? "bg-red-500/15 text-red-500"
                       : newsPopup.event.impact === "medium"
@@ -157,13 +157,13 @@ export function NewsOverlay({
         >
           <div
             className={cn(
-              "rounded-lg shadow-2xl border overflow-hidden",
-              "bg-secondary border-border text-foreground",
+              "rounded-panel shadow-2xl border overflow-hidden",
+              "bg-secondary border-outline text-foreground",
             )}
           >
             <div
               onPointerDown={configDrag.onPointerDown}
-              className="flex cursor-grab select-none items-center justify-between px-3 py-2 border-b border-border/40 active:cursor-grabbing"
+              className="flex cursor-grab select-none items-center justify-between px-3 py-2 border-b border-outline active:cursor-grabbing"
             >
               <span
                 className={cn(
@@ -171,14 +171,14 @@ export function NewsOverlay({
                   isDark ? "text-white" : "text-gray-900",
                 )}
               >
-                <GripVertical className="h-3 w-3 text-muted-foreground/60" />
+                <GripVertical className="icon-xs text-muted-foreground/60" />
                 News Overlay Settings
               </span>
               <button
                 onClick={() => setShowNewsConfigDialog(false)}
                 className="text-muted-foreground hover:text-foreground p-0.5"
               >
-                <X className="h-3.5 w-3.5" />
+                <X className="icon-sm" />
               </button>
             </div>
 
@@ -189,7 +189,7 @@ export function NewsOverlay({
                   type="checkbox"
                   checked={newsConfig.enabled}
                   onChange={(e) => setNewsConfig((c) => ({ ...c, enabled: e.target.checked }))}
-                  className="h-3.5 w-3.5 rounded accent-red-500 cursor-pointer"
+                  className="icon-sm rounded-control accent-red-500 cursor-pointer"
                 />
               </label>
 
@@ -200,7 +200,7 @@ export function NewsOverlay({
                     type="color"
                     value={newsConfig.lineColor}
                     onChange={(e) => setNewsConfig((c) => ({ ...c, lineColor: e.target.value }))}
-                    className="w-6 h-5 rounded border-0 cursor-pointer p-0 bg-transparent"
+                    className="w-6 h-5 rounded-control border-0 cursor-pointer p-0 bg-transparent"
                   />
                   <span className="text-[9px] font-mono text-muted-foreground">
                     {newsConfig.lineColor}
@@ -208,7 +208,7 @@ export function NewsOverlay({
                 </div>
               </div>
 
-              <div className="border-t border-border/40" />
+              <div className="border-t border-outline" />
 
               <div className="space-y-1.5">
                 <span
@@ -225,7 +225,7 @@ export function NewsOverlay({
                     type="checkbox"
                     checked={newsConfig.showPast}
                     onChange={(e) => setNewsConfig((c) => ({ ...c, showPast: e.target.checked }))}
-                    className="h-3.5 w-3.5 rounded accent-red-500 cursor-pointer"
+                    className="icon-sm rounded-control accent-red-500 cursor-pointer"
                   />
                 </label>
                 <label className="flex items-center justify-between cursor-pointer">
@@ -234,12 +234,12 @@ export function NewsOverlay({
                     type="checkbox"
                     checked={newsConfig.showFuture}
                     onChange={(e) => setNewsConfig((c) => ({ ...c, showFuture: e.target.checked }))}
-                    className="h-3.5 w-3.5 rounded accent-red-500 cursor-pointer"
+                    className="icon-sm rounded-control accent-red-500 cursor-pointer"
                   />
                 </label>
               </div>
 
-              <div className="border-t border-border/40" />
+              <div className="border-t border-outline" />
 
               <div className="space-y-1.5">
                 <span
@@ -252,38 +252,38 @@ export function NewsOverlay({
                 </span>
                 <label className="flex items-center justify-between cursor-pointer">
                   <span className="flex items-center gap-1.5 text-[11px]">
-                    <span className="inline-block w-2 h-2 rounded-full bg-red-500" />
+                    <span className="inline-block w-2 h-2 rounded-pill bg-red-500" />
                     High Impact
                   </span>
                   <input
                     type="checkbox"
                     checked={newsConfig.showHigh}
                     onChange={(e) => setNewsConfig((c) => ({ ...c, showHigh: e.target.checked }))}
-                    className="h-3.5 w-3.5 rounded accent-red-500 cursor-pointer"
+                    className="icon-sm rounded-control accent-red-500 cursor-pointer"
                   />
                 </label>
                 <label className="flex items-center justify-between cursor-pointer">
                   <span className="flex items-center gap-1.5 text-[11px]">
-                    <span className="inline-block w-2 h-2 rounded-full bg-amber-500" />
+                    <span className="inline-block w-2 h-2 rounded-pill bg-amber-500" />
                     Medium Impact
                   </span>
                   <input
                     type="checkbox"
                     checked={newsConfig.showMedium}
                     onChange={(e) => setNewsConfig((c) => ({ ...c, showMedium: e.target.checked }))}
-                    className="h-3.5 w-3.5 rounded accent-amber-500 cursor-pointer"
+                    className="icon-sm rounded-control accent-amber-500 cursor-pointer"
                   />
                 </label>
                 <label className="flex items-center justify-between cursor-pointer">
                   <span className="flex items-center gap-1.5 text-[11px]">
-                    <span className="inline-block w-2 h-2 rounded-full bg-gray-400" />
+                    <span className="inline-block w-2 h-2 rounded-pill bg-gray-400" />
                     Low Impact
                   </span>
                   <input
                     type="checkbox"
                     checked={newsConfig.showLow}
                     onChange={(e) => setNewsConfig((c) => ({ ...c, showLow: e.target.checked }))}
-                    className="h-3.5 w-3.5 rounded accent-gray-500 cursor-pointer"
+                    className="icon-sm rounded-control accent-gray-500 cursor-pointer"
                   />
                 </label>
               </div>

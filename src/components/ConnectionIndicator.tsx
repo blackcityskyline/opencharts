@@ -150,9 +150,9 @@ export function ConnectionIndicator({ className }: { className?: string }) {
   return (
     <div className={cn("flex items-center gap-1.5 text-[11px]", className)} title={label}>
       <span
-        className={cn("h-1.5 w-1.5 rounded-full", dot, state !== "connected" && "animate-pulse")}
+        className={cn("h-1.5 w-1.5 rounded-pill", dot, state !== "connected" && "animate-pulse")}
       />
-      <Icon className={cn("h-3 w-3", color, isSpinning && "animate-spin")} />
+      <Icon className={cn("icon-xs", color, isSpinning && "animate-spin")} />
       <span className={cn("hidden sm:inline", color)}>{label}</span>
     </div>
   );
@@ -196,7 +196,7 @@ export function StaleDataBanner() {
   })();
 
   return (
-    <div className="bg-warning/10 border-b border-warning/30 px-4 py-1.5 text-center text-xs text-warning">
+    <div className="bg-warning/10 border-b border-outline px-4 py-1.5 text-center text-xs text-warning">
       {message}
     </div>
   );
@@ -207,12 +207,12 @@ export function DisconnectedTradingBanner({ className }: { className?: string })
   return (
     <div
       className={cn(
-        "bg-destructive/10 border border-destructive/30 rounded px-3 py-2 text-center",
+        "bg-destructive/10 border border-outline rounded-control px-3 py-2 text-center",
         className,
       )}
     >
       <div className="flex items-center justify-center gap-1.5 text-destructive text-xs font-semibold">
-        <WifiOff className="h-3.5 w-3.5" />
+        <WifiOff className="icon-sm" />
         Data Feed Disconnected
       </div>
       <p className="text-[10px] text-muted-foreground mt-0.5">

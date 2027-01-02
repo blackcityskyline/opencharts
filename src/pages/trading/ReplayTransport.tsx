@@ -52,7 +52,7 @@ function stepMenu(): TimeframeMeta[] {
 
 /** Shared icon-button shell; the focus ring reads the replay accent token. */
 const BTN =
-  "p-1 rounded-md focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--replay-active)] disabled:opacity-40 disabled:pointer-events-none";
+  "p-1 rounded-control focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--replay-active)] disabled:opacity-40 disabled:pointer-events-none";
 
 function formatReplayTime(epochMs: number): string {
   return new Date(epochMs).toLocaleTimeString("en-US", {
@@ -124,13 +124,13 @@ function SpeedMenu({ seconds, onPick }: { seconds: number; onPick: (seconds: num
         )}
       >
         {speedLabel(seconds)}
-        <ChevronDown className="h-3 w-3 opacity-60" />
+        <ChevronDown className="icon-xs opacity-60" />
       </button>
 
       {open && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div className="absolute bottom-full left-0 z-50 mb-1 w-32 rounded-lg border border-[var(--replay-border)] bg-card py-1 shadow-2xl">
+          <div className="absolute bottom-full left-0 z-50 mb-1 w-32 rounded-panel border border-outline bg-card py-1 shadow-2xl">
             {SPEED_PRESETS.map((preset) => (
               <button
                 key={preset}
@@ -146,7 +146,7 @@ function SpeedMenu({ seconds, onPick }: { seconds: number; onPick: (seconds: num
                 {speedLabel(1 / preset)}
               </button>
             ))}
-            <div className="mt-1 flex items-center gap-1 border-t border-[var(--replay-border)] px-1 pb-0.5 pt-1.5">
+            <div className="mt-1 flex items-center gap-1 border-t border-outline px-1 pb-0.5 pt-1.5">
               <input
                 type="number"
                 min={SPEED_MIN}
@@ -155,7 +155,7 @@ function SpeedMenu({ seconds, onPick }: { seconds: number; onPick: (seconds: num
                 value={draft}
                 onChange={(event) => setDraft(event.target.value)}
                 aria-label="Custom replay speed"
-                className="w-14 rounded border border-[var(--replay-border)] bg-transparent px-1 py-0.5 text-[10px] text-foreground"
+                className="w-14 rounded-control border border-outline bg-transparent px-1 py-0.5 text-[10px] text-foreground"
               />
               <button
                 type="button"
@@ -166,9 +166,9 @@ function SpeedMenu({ seconds, onPick }: { seconds: number; onPick: (seconds: num
                   if (!valid) return;
                   pick(typed);
                 }}
-                className="rounded border border-[var(--replay-border)] px-1 py-0.5 text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-40"
+                className="rounded-control border border-outline px-1 py-0.5 text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-40"
               >
-                <Plus className="h-3 w-3" />
+                <Plus className="icon-xs" />
               </button>
             </div>
           </div>
@@ -198,18 +198,18 @@ function StepMenu({ value, onPick }: { value: string; onPick: (tf: string) => vo
         aria-expanded={open}
         className={cn(
           BTN,
-          "flex items-center gap-0.5 border border-[var(--replay-border)] px-1 py-0.5 text-[10px] text-foreground",
+          "flex items-center gap-0.5 border border-outline px-1 py-0.5 text-[10px] text-foreground",
           open && "bg-secondary",
         )}
       >
         {current?.label ?? value}
-        <ChevronDown className="h-3 w-3 opacity-60" />
+        <ChevronDown className="icon-xs opacity-60" />
       </button>
 
       {open && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div className="absolute bottom-full left-0 z-50 mb-1 max-h-64 w-36 overflow-y-auto rounded-lg border border-[var(--replay-border)] bg-card py-1 shadow-2xl">
+          <div className="absolute bottom-full left-0 z-50 mb-1 max-h-64 w-36 overflow-y-auto rounded-panel border border-outline bg-card py-1 shadow-2xl">
             {menu.map((meta) => (
               <button
                 key={meta.tf}
@@ -298,7 +298,7 @@ export function ReplayTransport({ accountId }: { accountId: string }) {
 
   return (
     <div
-      className="flex flex-wrap items-center justify-center gap-2 border-t border-border bg-card px-3 py-1 text-[var(--replay-text)] shrink-0 select-none"
+      className="flex flex-wrap items-center justify-center gap-2 border-t border-outline bg-card px-3 py-1 text-[var(--replay-text)] shrink-0 select-none"
       style={replayChromeVars(theme) as CSSProperties}
       data-replay-transport
     >
@@ -309,7 +309,7 @@ export function ReplayTransport({ accountId }: { accountId: string }) {
         aria-label="Step back one bar"
         className={cn(BTN, "hover:bg-secondary hover:text-foreground")}
       >
-        <StepBack className="h-4 w-4" />
+        <StepBack className="icon-md" />
       </button>
 
       {isReplaying ? (
@@ -320,9 +320,9 @@ export function ReplayTransport({ accountId }: { accountId: string }) {
           className={cn(BTN, "text-[var(--replay-active)] hover:bg-secondary")}
         >
           {replayPaused ? (
-            <Play className="h-4 w-4 fill-current" />
+            <Play className="icon-md fill-current" />
           ) : (
-            <Pause className="h-4 w-4 fill-current" />
+            <Pause className="icon-md fill-current" />
           )}
         </button>
       ) : (
@@ -334,7 +334,7 @@ export function ReplayTransport({ accountId }: { accountId: string }) {
           title={sessionDate == null ? "Pick a start date" : "Start replay from this date"}
           className={cn(BTN, "hover:bg-secondary hover:text-foreground")}
         >
-          <Play className="h-4 w-4 fill-current" />
+          <Play className="icon-md fill-current" />
         </button>
       )}
 
@@ -345,7 +345,7 @@ export function ReplayTransport({ accountId }: { accountId: string }) {
         aria-label="Step forward one bar"
         className={cn(BTN, "hover:bg-secondary hover:text-foreground")}
       >
-        <StepForward className="h-4 w-4" />
+        <StepForward className="icon-md" />
       </button>
 
       <SpeedMenu seconds={replaySecondsPerBar} onPick={handleSpeed} />
@@ -362,17 +362,17 @@ export function ReplayTransport({ accountId }: { accountId: string }) {
           aria-expanded={dateOpen}
           className={cn(
             BTN,
-            "flex items-center gap-1 border border-[var(--replay-border)] px-1 py-0.5 text-[10px] tabular-nums text-foreground",
+            "flex items-center gap-1 border border-outline px-1 py-0.5 text-[10px] tabular-nums text-foreground",
             dateOpen && "bg-secondary",
           )}
         >
-          <CalendarDays className="h-3.5 w-3.5" />
+          <CalendarDays className="icon-sm" />
           {sessionDate && <span>{sessionDate}</span>}
         </button>
         {dateOpen && !isReplaying && (
           <>
             <div className="fixed inset-0 z-40" onClick={() => setDateOpen(false)} />
-            <div className="absolute bottom-full left-0 z-50 mb-1 rounded-lg border border-[var(--replay-border)] bg-card p-1 shadow-2xl">
+            <div className="absolute bottom-full left-0 z-50 mb-1 rounded-panel border border-outline bg-card p-1 shadow-2xl">
               <input
                 type="date"
                 value={chosenDate}
@@ -380,7 +380,7 @@ export function ReplayTransport({ accountId }: { accountId: string }) {
                 max={toLocalDateString()}
                 aria-label="Session date"
                 autoFocus
-                className="rounded border border-[var(--replay-border)] bg-transparent px-1 py-0.5 text-[10px] text-foreground tabular-nums focus-visible:outline-none"
+                className="rounded-control border border-outline bg-transparent px-1 py-0.5 text-[10px] text-foreground tabular-nums focus-visible:outline-none"
               />
             </div>
           </>
@@ -401,7 +401,7 @@ export function ReplayTransport({ accountId }: { accountId: string }) {
             : "text-muted-foreground hover:bg-secondary hover:text-foreground",
         )}
       >
-        <Crosshair className="h-3.5 w-3.5" />
+        <Crosshair className="icon-sm" />
       </button>
 
       <button
@@ -411,7 +411,7 @@ export function ReplayTransport({ accountId }: { accountId: string }) {
         title="Start at a random bar"
         className={cn(BTN, "hover:bg-secondary hover:text-foreground")}
       >
-        <Shuffle className="h-4 w-4" />
+        <Shuffle className="icon-md" />
       </button>
 
       <button
@@ -421,7 +421,7 @@ export function ReplayTransport({ accountId }: { accountId: string }) {
         aria-label="Exit replay"
         className={cn(BTN, "text-destructive hover:bg-destructive/10")}
       >
-        <X className="h-4 w-4" />
+        <X className="icon-md" />
       </button>
 
       {isReplaying && replayBufferStart != null && replayBufferEnd != null && (

@@ -20,13 +20,13 @@ function StepRow({ n, title, state, children }: { n: number; title: string; stat
     <li className="flex gap-3" data-testid={`step-${n}`} data-state={state}>
       <span
         className={cn(
-          "mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-[10px]",
-          state === "done" && "border-success bg-success text-white",
-          state === "error" && "border-sell text-sell",
-          state === "pending" && "border-primary text-primary",
+          "mt-0.5 flex icon-lg shrink-0 items-center justify-center rounded-pill border text-[10px]",
+          state === "done" && "border-outline bg-success text-white",
+          state === "error" && "border-outline text-sell",
+          state === "pending" && "border-outline text-primary",
         )}
       >
-        {state === "done" ? <Check className="h-3 w-3" aria-hidden /> : state === "pending" ? <Loader2 className="h-3 w-3 animate-spin" aria-hidden /> : state === "error" ? <AlertTriangle className="h-3 w-3" aria-hidden /> : <CircleDashed className="h-3 w-3" aria-hidden />}
+        {state === "done" ? <Check className="icon-xs" aria-hidden /> : state === "pending" ? <Loader2 className="icon-xs animate-spin" aria-hidden /> : state === "error" ? <AlertTriangle className="icon-xs" aria-hidden /> : <CircleDashed className="icon-xs" aria-hidden />}
       </span>
       <div className="min-w-0 text-xs">
         <div className="font-medium">
@@ -110,7 +110,7 @@ export function SetupDialog({ open, onClose }: SetupDialogProps) {
         Your wallet may ask you to switch to Arbitrum to sign. This is only used to authenticate the request; no transaction is sent and no gas is spent.
       </p>
       {volatileNotice && (
-        <div role="status" className="mt-3 rounded border border-warning/50 bg-warning/10 p-2 text-xs">
+        <div role="status" className="mt-3 rounded-control border border-outline bg-warning/10 p-2 text-xs">
           {volatileNotice}
         </div>
       )}
@@ -123,7 +123,7 @@ export function SetupDialog({ open, onClose }: SetupDialogProps) {
         </Button>
         {!complete && (
           <Button size="sm" onClick={() => void run()} disabled={busy} aria-label={cta}>
-            {busy && <Loader2 className="mr-1 h-3 w-3 animate-spin" aria-hidden />}
+            {busy && <Loader2 className="mr-1 icon-xs animate-spin" aria-hidden />}
             {cta}
           </Button>
         )}

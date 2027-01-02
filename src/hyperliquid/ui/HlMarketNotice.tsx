@@ -16,9 +16,9 @@ export function HlMarketNotice({ category }: { category?: string }) {
     <div
       role="note"
       data-testid="market-hours-notice"
-      className="flex items-start gap-2 border-b border-border bg-secondary/60 px-3 py-1.5 text-xs text-muted-foreground"
+      className="flex items-start gap-2 border-b border-outline bg-secondary/60 px-3 py-1.5 text-xs text-muted-foreground"
     >
-      <Info className="mt-0.5 h-3 w-3 shrink-0" aria-hidden />
+      <Info className="mt-0.5 icon-xs shrink-0" aria-hidden />
       <span>
         <span className="font-medium text-foreground">{notice.title}.</span> {notice.message}
       </span>

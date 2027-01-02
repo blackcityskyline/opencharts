@@ -86,7 +86,7 @@ export const ComplianceGate: FC<{ children: ReactNode }> = ({ children }) => {
         <p className="mb-3">This wallet address is not eligible to use this service.</p>
         <button
           type="button"
-          className="rounded-md border border-border px-3 py-1.5 text-sm text-foreground"
+          className="rounded-control border border-outline px-3 py-1.5 text-sm text-foreground"
           onClick={() => void disconnectWallet().catch(() => undefined)}
         >
           Disconnect wallet

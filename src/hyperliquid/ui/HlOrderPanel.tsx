@@ -85,8 +85,8 @@ function LeverageControls(props: {
           aria-pressed={!isCross}
           onClick={() => props.onCross(false)}
           className={cn(
-            "rounded border border-border px-1 py-1 text-[10px]",
-            !isCross ? "bg-primary text-primary-foreground border-primary" : "hover:bg-secondary",
+            "rounded-control border border-outline px-1 py-1 text-[10px]",
+            !isCross ? "bg-primary text-primary-foreground border-outline" : "hover:bg-secondary",
           )}
         >
           Isolated
@@ -98,8 +98,8 @@ function LeverageControls(props: {
           title={isolatedOnly ? isolatedWhy : "Share margin across all your cross positions"}
           onClick={() => props.onCross(true)}
           className={cn(
-            "rounded border border-border px-1 py-1 text-[10px] disabled:cursor-not-allowed disabled:opacity-50",
-            isCross ? "bg-primary text-primary-foreground border-primary" : "hover:bg-secondary",
+            "rounded-control border border-outline px-1 py-1 text-[10px] disabled:cursor-not-allowed disabled:opacity-50",
+            isCross ? "bg-primary text-primary-foreground border-outline" : "hover:bg-secondary",
           )}
         >
           Cross
@@ -148,7 +148,7 @@ function LeverageControls(props: {
             type="button"
             onClick={props.onApply}
             disabled={props.applying}
-            className="rounded bg-secondary px-2 py-0.5 text-foreground hover:bg-border disabled:opacity-50"
+            className="rounded-control bg-secondary px-2 py-0.5 text-foreground hover:bg-border disabled:opacity-50"
           >
             {props.applying ? "Applying…" : "Apply"}
           </button>
@@ -415,14 +415,14 @@ export function HlOrderPanel({
 
   return (
     <div className="flex h-full flex-col" data-testid="order-form">
-      <div className="flex items-center justify-between border-b border-border bg-secondary px-3 py-2">
+      <div className="flex items-center justify-between border-b border-outline bg-secondary px-3 py-2">
         <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">New Order</h3>
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={onToggleMute}
             aria-label={soundMuted ? "Unmute trade sounds" : "Mute trade sounds"}
-            className="flex items-center rounded border border-border px-1.5 py-0.5 text-[9px] text-muted-foreground hover:bg-secondary"
+            className="flex items-center rounded-control border border-outline px-1.5 py-0.5 text-[9px] text-muted-foreground hover:bg-secondary"
           >
             {soundMuted ? <VolumeX className="h-2.5 w-2.5" /> : <Volume2 className="h-2.5 w-2.5" />}
           </button>
@@ -432,8 +432,8 @@ export function HlOrderPanel({
             aria-pressed={!!oneClick}
             title="One-click trading: skip confirmation for market orders"
             className={cn(
-              "flex items-center gap-1 rounded border px-1.5 py-0.5 text-[9px] font-medium",
-              oneClick ? "border-buy/30 bg-buy/15 text-buy" : "border-border text-muted-foreground hover:bg-secondary",
+              "flex items-center gap-1 rounded-control border px-1.5 py-0.5 text-[9px] font-medium",
+              oneClick ? "border-outline bg-buy/15 text-buy" : "border-outline text-muted-foreground hover:bg-secondary",
             )}
           >
             <Zap className="h-2.5 w-2.5" />
@@ -446,11 +446,11 @@ export function HlOrderPanel({
       <div className="flex-1 space-y-3 overflow-y-auto p-3">
         <div className="grid grid-cols-2 gap-1">
           <Button variant={side === "BUY" ? "buy" : "outline"} size="sm" onClick={() => setSide("BUY")} className="text-xs">
-            <TrendingUp className="mr-1 h-3 w-3" />
+            <TrendingUp className="mr-1 icon-xs" />
             BUY {tick ? formatPrice(tick.ask) : ""}
           </Button>
           <Button variant={side === "SELL" ? "sell" : "outline"} size="sm" onClick={() => setSide("SELL")} className="text-xs">
-            <TrendingDown className="mr-1 h-3 w-3" />
+            <TrendingDown className="mr-1 icon-xs" />
             SELL {tick ? formatPrice(tick.bid) : ""}
           </Button>
         </div>
@@ -465,8 +465,8 @@ export function HlOrderPanel({
                 aria-pressed={t === orderType}
                 onClick={() => setOrderType(t)}
                 className={cn(
-                  "rounded border border-border px-1 py-1 text-[10px]",
-                  t === orderType ? "border-primary bg-primary text-primary-foreground" : "hover:bg-secondary",
+                  "rounded-control border border-outline px-1 py-1 text-[10px]",
+                  t === orderType ? "border-outline bg-primary text-primary-foreground" : "hover:bg-secondary",
                 )}
               >
                 {t}
@@ -527,7 +527,7 @@ export function HlOrderPanel({
             aria-invalid={!!sizeCheck.error}
             aria-describedby={`${uid}-size-help`}
             placeholder={market ? `min $${MIN_ORDER_USD}` : ""}
-            className={cn(input, sizeCheck.error && "border-destructive")}
+            className={cn(input, sizeCheck.error && "border-outline")}
           />
           <div className="mt-1 flex gap-1">
             {QUICK_USD.map((usd) => (
@@ -536,7 +536,7 @@ export function HlOrderPanel({
                 type="button"
                 disabled={!market || !refPrice}
                 onClick={() => market && refPrice && setSize(String(floorSize(usd / refPrice, market.szDecimals)))}
-                className="flex-1 rounded border border-border py-0.5 text-[10px] hover:bg-secondary disabled:opacity-40"
+                className="flex-1 rounded-control border border-outline py-0.5 text-[10px] hover:bg-secondary disabled:opacity-40"
               >
                 ${usd}
               </button>
@@ -596,7 +596,7 @@ export function HlOrderPanel({
         </div>
 
         <div
-          className="space-y-1 rounded border border-border/50 bg-secondary/50 p-2 text-[10px]"
+          className="space-y-1 rounded-control border border-outline bg-secondary/50 p-2 text-[10px]"
           data-testid="fee-disclosure"
           aria-live="polite"
         >
@@ -616,7 +616,7 @@ export function HlOrderPanel({
         </div>
 
         {estimate && (
-          <div className="space-y-1 rounded bg-secondary p-2 text-[10px]">
+          <div className="space-y-1 rounded-control bg-secondary p-2 text-[10px]">
             <div className="flex justify-between">
               <span className="text-muted-foreground">Margin required</span>
               <span className="font-mono">~{formatCurrency(estimate.marginRequired)}</span>
@@ -632,7 +632,7 @@ export function HlOrderPanel({
 
         {riskNotice && (
           <p className="flex items-start gap-1 text-[10px] text-amber-500" data-testid="risk-notice">
-            <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden />
+            <AlertTriangle className="mt-0.5 icon-xs shrink-0" aria-hidden />
             <span>{riskNotice.title}: {riskNotice.body}</span>
           </p>
         )}

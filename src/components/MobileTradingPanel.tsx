@@ -148,12 +148,12 @@ export function MobileTradingPanel({
 
   return (
     <div
-      className="md:hidden flex flex-col bg-slate-900 border-t border-slate-700 safe-area-bottom"
+      className="md:hidden flex flex-col bg-slate-900 border-t border-outline safe-area-bottom"
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
     >
       {/* Tab bar */}
-      <div className="flex border-b border-slate-700">
+      <div className="flex border-b border-outline">
         {[
           { key: "order" as const, label: "Order" },
           { key: "positions" as const, label: `Positions (${positions.length})` },
@@ -165,7 +165,7 @@ export function MobileTradingPanel({
             className={cn(
               "flex-1 py-3 text-xs font-semibold uppercase tracking-wider transition",
               activeTab === tab.key
-                ? "text-violet-400 border-b-2 border-violet-500"
+                ? "text-violet-400 border-b-2 border-outline"
                 : "text-slate-500",
             )}
           >
@@ -192,7 +192,7 @@ export function MobileTradingPanel({
                 key={t}
                 onClick={() => setOrderType(t)}
                 className={cn(
-                  "flex-1 py-2 rounded-lg text-xs font-medium transition",
+                  "flex-1 py-2 rounded-panel text-xs font-medium transition",
                   orderType === t ? "bg-violet-600 text-white" : "bg-slate-800 text-slate-400",
                 )}
               >
@@ -213,7 +213,7 @@ export function MobileTradingPanel({
                 value={limitPrice}
                 onChange={(e) => setLimitPrice(e.target.value)}
                 placeholder={bid.toFixed(5)}
-                className="w-full px-3 py-2.5 bg-slate-800 border border-slate-600 rounded-lg text-white text-sm font-mono text-center focus:ring-2 focus:ring-violet-500"
+                className="w-full px-3 py-2.5 bg-slate-800 border border-outline rounded-panel text-white text-sm font-mono text-center focus:ring-2 focus:ring-violet-500"
               />
             </div>
           )}
@@ -229,7 +229,7 @@ export function MobileTradingPanel({
                   key={lot}
                   onClick={() => { setQuantity(String(lot)); setError(null); }}
                   className={cn(
-                    "py-2.5 rounded-lg text-xs font-mono font-medium transition active:scale-95",
+                    "py-2.5 rounded-panel text-xs font-mono font-medium transition active:scale-95",
                     Number(quantity) === lot
                       ? "bg-violet-600 text-white ring-1 ring-violet-400"
                       : "bg-slate-800 text-slate-300",
@@ -246,7 +246,7 @@ export function MobileTradingPanel({
               min="0.01"
               value={quantity}
               onChange={(e) => { setQuantity(e.target.value); setError(null); }}
-              className="w-full mt-2 px-3 py-2 bg-slate-800 border border-slate-600 rounded-lg text-white text-sm font-mono text-center focus:ring-2 focus:ring-violet-500"
+              className="w-full mt-2 px-3 py-2 bg-slate-800 border border-outline rounded-panel text-white text-sm font-mono text-center focus:ring-2 focus:ring-violet-500"
             />
           </div>
 
@@ -268,7 +268,7 @@ export function MobileTradingPanel({
                   value={stopLoss}
                   onChange={(e) => setStopLoss(e.target.value)}
                   placeholder="Optional"
-                  className="w-full px-2 py-2 bg-slate-800 border border-red-500/30 rounded-lg text-white text-xs font-mono text-center focus:ring-2 focus:ring-red-500"
+                  className="w-full px-2 py-2 bg-slate-800 border border-outline rounded-panel text-white text-xs font-mono text-center focus:ring-2 focus:ring-red-500"
                 />
               </div>
               <div>
@@ -279,7 +279,7 @@ export function MobileTradingPanel({
                   value={takeProfit}
                   onChange={(e) => setTakeProfit(e.target.value)}
                   placeholder="Optional"
-                  className="w-full px-2 py-2 bg-slate-800 border border-emerald-500/30 rounded-lg text-white text-xs font-mono text-center focus:ring-2 focus:ring-emerald-500"
+                  className="w-full px-2 py-2 bg-slate-800 border border-outline rounded-panel text-white text-xs font-mono text-center focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
             </div>
@@ -295,14 +295,14 @@ export function MobileTradingPanel({
           <div className="grid grid-cols-2 gap-2">
             <button
               onClick={() => handleOrder("SELL")}
-              className="py-4 rounded-xl bg-red-600 hover:bg-red-500 active:bg-red-700 active:scale-[0.98] text-white font-bold transition-all"
+              className="py-4 rounded-panel bg-red-600 hover:bg-red-500 active:bg-red-700 active:scale-[0.98] text-white font-bold transition-all"
             >
               <div className="text-lg">SELL</div>
               <div className="text-xs font-mono opacity-80">{bid.toFixed(5)}</div>
             </button>
             <button
               onClick={() => handleOrder("BUY")}
-              className="py-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 active:scale-[0.98] text-white font-bold transition-all"
+              className="py-4 rounded-panel bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 active:scale-[0.98] text-white font-bold transition-all"
             >
               <div className="text-lg">BUY</div>
               <div className="text-xs font-mono opacity-80">{ask.toFixed(5)}</div>
@@ -327,7 +327,7 @@ export function MobileTradingPanel({
           ) : (
             <>
               {/* Total P&L bar */}
-              <div className="flex items-center justify-between bg-slate-800/60 rounded-lg p-2.5">
+              <div className="flex items-center justify-between bg-slate-800/60 rounded-panel p-2.5">
                 <span className="text-xs text-slate-400">
                   Total P&L ({positions.length} positions)
                 </span>
@@ -350,13 +350,13 @@ export function MobileTradingPanel({
                 return (
                   <div
                     key={pos.id}
-                    className="bg-slate-800/40 border border-slate-700 rounded-xl p-3"
+                    className="bg-slate-800/40 border border-outline rounded-panel p-3"
                   >
                     <div className="flex items-center justify-between mb-1">
                       <div className="flex items-center gap-2">
                         <span
                           className={cn(
-                            "px-1.5 py-0.5 rounded text-xs font-bold",
+                            "px-1.5 py-0.5 rounded-control text-xs font-bold",
                             posSide === "BUY"
                               ? "bg-emerald-500/20 text-emerald-400"
                               : "bg-red-500/20 text-red-400",
@@ -387,7 +387,7 @@ export function MobileTradingPanel({
                           onClick={() => onClosePosition(pos.id)}
                           disabled={closingPositionId === pos.id || closingAll}
                           className={cn(
-                            "px-3 py-1.5 rounded-lg text-xs font-medium transition active:scale-95",
+                            "px-3 py-1.5 rounded-panel text-xs font-medium transition active:scale-95",
                             closingPositionId === pos.id
                               ? "bg-slate-700/50 text-slate-500 cursor-not-allowed"
                               : "bg-slate-700 hover:bg-red-600/40 active:bg-red-600/60 text-slate-300 hover:text-white",
@@ -407,7 +407,7 @@ export function MobileTradingPanel({
                   onClick={onCloseAllPositions}
                   disabled={closingAll}
                   className={cn(
-                    "w-full py-3 rounded-xl text-sm font-semibold transition active:scale-[0.98]",
+                    "w-full py-3 rounded-panel text-sm font-semibold transition active:scale-[0.98]",
                     closingAll
                       ? "bg-slate-700/30 text-slate-500 cursor-not-allowed"
                       : "bg-red-600/20 hover:bg-red-600/30 active:bg-red-600/40 text-red-400",
@@ -433,7 +433,7 @@ export function MobileTradingPanel({
             </div>
           ) : (
             alerts.map((alert) => (
-              <div key={alert.id} className="rounded-lg bg-slate-800/60 px-3 py-2">
+              <div key={alert.id} className="rounded-panel bg-slate-800/60 px-3 py-2">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-mono text-slate-200">{alert.symbol}</span>
                   <span className="text-slate-500">
@@ -465,7 +465,7 @@ export function MobileAccountBar({
   pnl: number;
 }) {
   return (
-    <div className="md:hidden flex items-center gap-2 px-2 py-1 bg-slate-800/80 border-b border-slate-700 overflow-x-auto no-scrollbar">
+    <div className="md:hidden flex items-center gap-2 px-2 py-1 bg-slate-800/80 border-b border-outline overflow-x-auto no-scrollbar">
       <div className="shrink-0">
         <div className="text-[9px] text-slate-500 uppercase">Bal</div>
         <div className="text-[11px] font-mono font-bold text-white">

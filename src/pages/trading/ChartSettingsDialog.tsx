@@ -67,13 +67,13 @@ function Switch({ checked, onChange }: { checked: boolean; onChange: (v: boolean
       aria-checked={checked}
       onClick={() => onChange(!checked)}
       className={cn(
-        "inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-0 p-0 transition-colors",
+        "inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-pill border-0 p-0 transition-colors",
         checked ? "bg-primary" : "bg-secondary",
       )}
     >
       <span
         className={cn(
-          "inline-block h-4 w-4 rounded-full bg-white shadow transition-transform",
+          "inline-block icon-md rounded-pill bg-white shadow transition-transform",
           checked ? "translate-x-[18px]" : "translate-x-[2px]",
         )}
       />
@@ -119,7 +119,7 @@ function ColorSwatch({
       type="color"
       value={value || fallback}
       onChange={(e) => onChange(e.target.value)}
-      className="h-6 w-8 cursor-pointer rounded-full border border-border bg-transparent p-0"
+      className="h-6 w-8 cursor-pointer rounded-pill border border-outline bg-transparent p-0"
     />
   );
 }
@@ -193,7 +193,7 @@ function AppearanceTab({ prefs }: { prefs: ChartPreferences }) {
         <select
           value={prefs.themeId}
           onChange={(e) => set({ themeId: e.target.value })}
-          className="rounded-md border border-border bg-transparent px-2 py-1 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+          className="rounded-control border border-outline bg-transparent px-2 py-1 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
         >
           <option value="">Match app</option>
           {Object.values(CHART_THEMES).map((theme) => (
@@ -247,7 +247,7 @@ function AppearanceTab({ prefs }: { prefs: ChartPreferences }) {
         <select
           value={prefs.timeAxisStepMinutes}
           onChange={(e) => set({ timeAxisStepMinutes: Number(e.target.value) })}
-          className="rounded-md border border-border bg-transparent px-2 py-1 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+          className="rounded-control border border-outline bg-transparent px-2 py-1 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
         >
           <option value={0}>Auto</option>
           {[1, 5, 10, 15, 30, 60, 120, 240].map((minutes) => (
@@ -433,12 +433,12 @@ export function NotificationTest() {
             )
             .finally(() => setBusy(false));
         }}
-        className="rounded-md border border-border px-3 py-1.5 text-xs text-foreground hover:bg-muted disabled:opacity-50"
+        className="rounded-control border border-outline px-3 py-1.5 text-xs text-foreground hover:bg-muted disabled:opacity-50"
       >
         {busy ? "Sending…" : "Send test notification"}
       </button>
 
-      <div className="mt-3 border-t border-border pt-3">
+      <div className="mt-3 border-t border-outline pt-3">
         <button
           type="button"
           disabled={pushBusy || !pushSupported}
@@ -458,7 +458,7 @@ export function NotificationTest() {
               })
               .finally(() => setPushBusy(false));
           }}
-          className="rounded-md border border-border px-3 py-1.5 text-xs text-foreground hover:bg-muted disabled:opacity-50"
+          className="rounded-control border border-outline px-3 py-1.5 text-xs text-foreground hover:bg-muted disabled:opacity-50"
         >
           {pushBusy ? "Enabling…" : "Enable push on this device"}
         </button>
@@ -533,7 +533,7 @@ export function CalendarTab({ prefs }: { prefs: ChartPreferences }) {
           }
         }}
         placeholder="EUR, USD (blank = the active symbol)"
-        className="w-full rounded border border-border bg-background px-2 py-1 text-xs text-foreground"
+        className="w-full rounded-control border border-outline bg-background px-2 py-1 text-xs text-foreground"
       />
       <p className="mt-1 text-[10px] text-muted-foreground">
         Blank follows the active symbol's currencies.
@@ -615,7 +615,7 @@ function EventsTab({
           onClose();
           onOpenNewsConfig();
         }}
-        className="mt-1 rounded border border-border px-3 py-1.5 text-xs text-foreground hover:bg-secondary"
+        className="mt-1 rounded-control border border-outline px-3 py-1.5 text-xs text-foreground hover:bg-secondary"
       >
         Configure news overlay…
       </button>
@@ -723,7 +723,7 @@ export function DataTab() {
           </thead>
           <tbody>
             {status.symbols.map((symbol) => (
-              <tr key={symbol.symbol} className="border-t border-border/60">
+              <tr key={symbol.symbol} className="border-t border-outline">
                 <td className="py-1 pr-2 text-foreground">{symbol.symbol}</td>
                 <td className="py-1 pr-2 tabular-nums">{symbol.rows.toLocaleString()}</td>
                 <td className="py-1 pr-2 tabular-nums">
@@ -944,10 +944,10 @@ export function JournalTab({
               aria-pressed={settings.events.includes(event)}
               onClick={() => toggleEvent(event)}
               className={cn(
-                "rounded border px-2 py-0.5 text-[11px] capitalize",
+                "rounded-control border px-2 py-0.5 text-[11px] capitalize",
                 settings.events.includes(event)
-                  ? "border-primary bg-primary/15 text-primary"
-                  : "border-border text-muted-foreground",
+                  ? "border-outline bg-primary/15 text-primary"
+                  : "border-outline text-muted-foreground",
               )}
             >
               {event}
@@ -969,7 +969,7 @@ export function JournalTab({
             const window = Number(event.target.value);
             if (Number.isFinite(window)) setSettings({ ...settings, window });
           }}
-          className="w-20 rounded-md border border-border bg-transparent px-2 py-1 text-right text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+          className="w-20 rounded-control border border-outline bg-transparent px-2 py-1 text-right text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
         />
       </div>
       <div className="flex items-center justify-between gap-4 py-2">
@@ -980,7 +980,7 @@ export function JournalTab({
           id="journal-timezone"
           value={settings.timezone}
           onChange={(event) => setSettings({ ...settings, timezone: event.target.value })}
-          className="w-32 rounded-md border border-border bg-transparent px-2 py-1 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+          className="w-32 rounded-control border border-outline bg-transparent px-2 py-1 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
         />
       </div>
 
@@ -1004,17 +1004,17 @@ export function JournalTab({
                   setNotice(null);
                 }}
                 className={cn(
-                  "w-28 rounded-md border bg-transparent px-2 py-1 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1",
+                  "w-28 rounded-control border bg-transparent px-2 py-1 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1",
                   problems[index]
-                    ? "border-destructive focus-visible:ring-destructive"
-                    : "border-border focus-visible:ring-primary",
+                    ? "border-outline focus-visible:ring-destructive"
+                    : "border-outline focus-visible:ring-primary",
                 )}
               />
               <button
                 type="button"
                 onClick={() => remove(index)}
                 disabled={rows.length <= 1}
-                className="rounded border border-border px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground disabled:opacity-40"
+                className="rounded-control border border-outline px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground disabled:opacity-40"
               >
                 Remove
               </button>
@@ -1032,13 +1032,13 @@ export function JournalTab({
             placeholder="5m"
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
-            className="w-28 rounded-md border border-border bg-transparent px-2 py-1 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+            className="w-28 rounded-control border border-outline bg-transparent px-2 py-1 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
           />
           <button
             type="button"
             onClick={add}
             disabled={!canAdd}
-            className="rounded border border-border px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground disabled:opacity-40"
+            className="rounded-control border border-outline px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground disabled:opacity-40"
           >
             Add
           </button>
@@ -1055,7 +1055,7 @@ export function JournalTab({
           type="button"
           onClick={save}
           disabled={!valid}
-          className="rounded bg-primary px-3 py-1 text-[11px] text-primary-foreground disabled:opacity-40"
+          className="rounded-control bg-primary px-3 py-1 text-[11px] text-primary-foreground disabled:opacity-40"
         >
           Save
         </button>
@@ -1063,7 +1063,7 @@ export function JournalTab({
           type="button"
           onClick={() => void takeTest()}
           disabled={!symbol || busy}
-          className="rounded border border-border px-3 py-1 text-[11px] text-foreground hover:bg-secondary disabled:opacity-40"
+          className="rounded-control border border-outline px-3 py-1 text-[11px] text-foreground hover:bg-secondary disabled:opacity-40"
         >
           Take test screenshots of the current chart
         </button>
@@ -1079,14 +1079,14 @@ export function JournalTab({
         >
           {previews.map((shot) => (
             <figure key={shot.tf} className="max-w-full" onClick={(event) => event.stopPropagation()}>
-              <img src={shot.url} alt={`${shot.tf} capture`} className="max-w-full rounded border border-border" />
+              <img src={shot.url} alt={`${shot.tf} capture`} className="max-w-full rounded-control border border-outline" />
               <figcaption className="mt-1 text-center text-[11px] text-white">{shot.tf}</figcaption>
             </figure>
           ))}
           <button
             type="button"
             onClick={closePreviews}
-            className="rounded bg-white/90 px-3 py-1 text-xs text-black"
+            className="rounded-control bg-white/90 px-3 py-1 text-xs text-black"
           >
             Close
           </button>

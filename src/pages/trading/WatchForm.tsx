@@ -60,7 +60,7 @@ export function WatchForm() {
   };
 
   return (
-    <div className="mt-3 border-t border-border pt-3">
+    <div className="mt-3 border-t border-outline pt-3">
       <label className="block text-[11px] font-medium text-foreground">
         Heartbeat URL
         <input
@@ -69,7 +69,7 @@ export function WatchForm() {
           disabled={!loaded || busy}
           onChange={(event) => setHeartbeatUrl(event.target.value)}
           placeholder="https://hc-ping.com/… (empty is off)"
-          className="mt-1 w-full rounded border border-border bg-background px-2 py-1 text-[11px] text-foreground"
+          className="mt-1 w-full rounded-control border border-outline bg-background px-2 py-1 text-[11px] text-foreground"
         />
       </label>
       <p className="mt-1 text-[10px] text-muted-foreground">
@@ -84,7 +84,7 @@ export function WatchForm() {
             value={minutes}
             disabled={!loaded || busy}
             onChange={(event) => setMinutes(event.target.value)}
-            className="w-16 rounded border border-border bg-background px-2 py-1 text-[11px] text-foreground"
+            className="w-16 rounded-control border border-outline bg-background px-2 py-1 text-[11px] text-foreground"
           />
           <span className="text-[10px] text-muted-foreground">minutes</span>
         </div>
@@ -98,7 +98,7 @@ export function WatchForm() {
             value={conversionTtl}
             disabled={!loaded || busy}
             onChange={(event) => setConversionTtl(event.target.value)}
-            className="w-16 rounded border border-border bg-background px-2 py-1 text-[11px] text-foreground"
+            className="w-16 rounded-control border border-outline bg-background px-2 py-1 text-[11px] text-foreground"
           />
           <span className="text-[10px] text-muted-foreground">seconds</span>
         </div>
@@ -107,7 +107,7 @@ export function WatchForm() {
         type="button"
         disabled={!loaded || busy}
         onClick={save}
-        className="mt-2 rounded-md border border-border px-3 py-1.5 text-xs text-foreground hover:bg-muted disabled:opacity-50"
+        className="mt-2 rounded-control border border-outline px-3 py-1.5 text-xs text-foreground hover:bg-muted disabled:opacity-50"
       >
         {busy ? "Saving…" : "Save liveness"}
       </button>

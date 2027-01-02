@@ -73,9 +73,9 @@ export function ScrollHint({
           type="button"
           aria-label="Scroll right"
           onClick={scrollRight}
-          className="absolute right-0 top-1/2 z-10 -translate-y-1/2 rounded-l-md border border-primary/30 bg-primary/70 px-1 py-1 text-primary-foreground shadow backdrop-blur-sm transition-colors hover:bg-primary/90"
+          className="absolute right-0 top-1/2 z-10 -translate-y-1/2 rounded-l-control border border-outline bg-primary/70 px-1 py-1 text-primary-foreground shadow backdrop-blur-sm transition-colors hover:bg-primary/90"
         >
-          <ChevronRight className="h-3.5 w-3.5" />
+          <ChevronRight className="icon-sm" />
         </button>
       )}
     </div>

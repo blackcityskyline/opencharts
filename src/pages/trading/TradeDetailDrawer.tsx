@@ -266,8 +266,8 @@ export function TradeDetailDrawer({
   if (!tradeId) return null;
 
   return (
-    <div className="fixed inset-y-0 right-0 z-50 flex w-[440px] max-w-[96vw] flex-col border-l border-border bg-card shadow-2xl">
-      <div className="flex items-center justify-between border-b border-border px-3 py-2">
+    <div className="fixed inset-y-0 right-0 z-50 flex w-[440px] max-w-[96vw] flex-col border-l border-outline bg-card shadow-2xl">
+      <div className="flex items-center justify-between border-b border-outline px-3 py-2">
         <div>
           <h2 className="text-sm font-semibold text-foreground">
             {detail ? `${detail.symbol} ${detail.side}` : "Trade"}
@@ -280,7 +280,7 @@ export function TradeDetailDrawer({
           )}
         </div>
         <button onClick={onClose} aria-label="Close trade details" className="text-muted-foreground hover:text-foreground">
-          <X className="h-4 w-4" />
+          <X className="icon-md" />
         </button>
       </div>
 
@@ -345,7 +345,7 @@ export function TradeDetailDrawer({
                 </thead>
                 <tbody>
                   {detail.fills.map((fill, index) => (
-                    <tr key={index} className="border-t border-border/60">
+                    <tr key={index} className="border-t border-outline">
                       <td className="py-0.5 pr-2 tabular-nums">{day(fill.ts)}</td>
                       <td className="py-0.5 pr-2">{fill.kind}</td>
                       <td className="py-0.5 pr-2">{fill.side}</td>
@@ -374,7 +374,7 @@ export function TradeDetailDrawer({
                 value={note}
                 onChange={(event) => setNote(event.target.value)}
                 rows={6}
-                className="w-full rounded border border-border bg-transparent px-2 py-1 font-mono text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+                className="w-full rounded-control border border-outline bg-transparent px-2 py-1 font-mono text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
               />
               <p className="text-[10px] text-muted-foreground">Autosaved · markdown</p>
             </div>
@@ -385,7 +385,7 @@ export function TradeDetailDrawer({
                 {detail.tags.map((tag) => (
                   <span
                     key={tag.id}
-                    className="flex items-center gap-1 rounded bg-secondary px-1.5 py-0.5 text-[10px]"
+                    className="flex items-center gap-1 rounded-control bg-secondary px-1.5 py-0.5 text-[10px]"
                     style={tag.color ? { color: tag.color } : undefined}
                   >
                     {tag.name}
@@ -411,7 +411,7 @@ export function TradeDetailDrawer({
                       addTag();
                     }
                   }}
-                  className="w-20 rounded border border-border bg-transparent px-1 py-0.5 text-[10px] text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+                  className="w-20 rounded-control border border-outline bg-transparent px-1 py-0.5 text-[10px] text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
                 />
                 <datalist id="journal-tag-options">
                   {allTags.map((tag) => (
@@ -433,7 +433,7 @@ export function TradeDetailDrawer({
                 onKeyDown={(event) => {
                   if (event.key === "Enter") patch({ setup });
                 }}
-                className="w-32 rounded border border-border bg-transparent px-1.5 py-0.5 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+                className="w-32 rounded-control border border-outline bg-transparent px-1.5 py-0.5 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
               />
               <div className="ml-auto flex items-center gap-1" aria-label="Rating">
                 {[1, 2, 3, 4, 5].map((value) => (
@@ -474,7 +474,7 @@ export function TradeDetailDrawer({
                     <button
                       type="button"
                       onClick={() => setLightbox(attachment)}
-                      className="block w-full overflow-hidden rounded border border-border"
+                      className="block w-full overflow-hidden rounded-control border border-outline"
                     >
                       <img
                         src={`${baseUrl}${attachment.url}`}
@@ -518,7 +518,7 @@ export function TradeDetailDrawer({
           <img
             src={`${baseUrl}${lightbox.url}`}
             alt={lightbox.tf ? `${lightbox.tf} capture` : "capture"}
-            className="max-h-full max-w-full rounded border border-border"
+            className="max-h-full max-w-full rounded-control border border-outline"
           />
         </div>
       )}

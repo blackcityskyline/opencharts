@@ -92,19 +92,19 @@ export function OrderConfirmDialog({
           role="dialog"
           aria-label="Order preview"
           data-order-preview={order.source ?? "ticket"}
-          className="w-full max-w-sm bg-card border border-border rounded-xl shadow-2xl overflow-hidden"
+          className="w-full max-w-sm bg-card border border-outline rounded-panel shadow-2xl overflow-hidden"
         >
           <div
             className={cn(
               "px-5 py-3 border-b",
-              order.side === "BUY" ? "bg-buy/10 border-buy/20" : "bg-sell/10 border-sell/20",
+              order.side === "BUY" ? "bg-buy/10 border-outline" : "bg-sell/10 border-outline",
             )}
           >
             <h3 className="text-sm font-semibold flex items-center gap-2">
               {order.side === "BUY" ? (
-                <TrendingUp className="h-4 w-4 text-buy" />
+                <TrendingUp className="icon-md text-buy" />
               ) : (
-                <TrendingDown className="h-4 w-4 text-sell" />
+                <TrendingDown className="icon-md text-sell" />
               )}
               Confirm {order.side} Order
             </h3>
@@ -170,7 +170,7 @@ export function OrderConfirmDialog({
             )}
           </div>
 
-          <div className="px-5 py-3 border-t border-border/40 flex gap-2">
+          <div className="px-5 py-3 border-t border-outline flex gap-2">
             <Button variant="outline" className="flex-1" onClick={onCancel}>
               Cancel
             </Button>

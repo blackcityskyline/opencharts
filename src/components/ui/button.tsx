@@ -5,26 +5,26 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
 const buttonVariants = cva(
-  "inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50",
+  "inline-flex items-center justify-center whitespace-nowrap rounded-control border border-outline text-sm font-medium ring-offset-background transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-state-focus/40 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-[var(--state-disabled-opacity)] active:brightness-95",
   {
     variants: {
       variant: {
         default: "bg-primary text-primary-foreground hover:bg-primary/90",
         destructive: "bg-destructive text-destructive-foreground hover:bg-destructive/90",
-        outline: "border border-border bg-background hover:bg-accent hover:text-accent-foreground",
-        secondary: "bg-secondary text-secondary-foreground hover:bg-secondary/80",
-        ghost: "hover:bg-accent hover:text-accent-foreground",
-        link: "text-primary underline-offset-4 hover:underline",
+        outline: "bg-background hover:bg-state-hover hover:text-foreground",
+        secondary: "bg-secondary text-secondary-foreground hover:bg-state-hover",
+        ghost: "border-transparent hover:bg-state-hover hover:text-foreground",
+        link: "border-transparent text-primary underline-offset-4 hover:underline",
         buy: "bg-buy text-white hover:bg-buy/90",
         sell: "bg-sell text-white hover:bg-sell/90",
         success: "bg-success text-white hover:bg-success/90",
         warning: "bg-warning text-white hover:bg-warning/90",
       },
       size: {
-        default: "h-9 px-4 py-2",
-        sm: "h-7 rounded-md px-3 text-xs",
-        lg: "h-10 rounded-md px-8",
-        icon: "h-8 w-8",
+        default: "h-control px-control-x py-control-y",
+        sm: "h-control-sm px-control-x text-xs",
+        lg: "h-control-lg px-8",
+        icon: "h-control-icon w-control-icon",
       },
     },
     defaultVariants: {
@@ -53,7 +53,7 @@ const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       >
         {loading ? (
           <>
-            <svg className="mr-2 h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none">
+            <svg className="mr-2 icon-md animate-spin" viewBox="0 0 24 24" fill="none">
               <circle
                 className="opacity-25"
                 cx="12"

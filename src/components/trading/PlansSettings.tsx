@@ -18,8 +18,8 @@ import {
 import type { TradePlan } from "../../lib/trade-plan.ts";
 
 const field =
-  "w-20 rounded border border-border bg-transparent px-1 py-0.5 text-right text-[11px] tabular-nums";
-const button = "rounded border border-border px-2 py-0.5 text-[11px] hover:border-primary";
+  "w-20 rounded-control border border-outline bg-transparent px-1 py-0.5 text-right text-[11px] tabular-nums";
+const button = "rounded-control border border-outline px-2 py-0.5 text-[11px] hover:border-outline";
 
 function copy(plan: TradePlan): TradePlan {
   return JSON.parse(JSON.stringify(plan)) as TradePlan;
@@ -115,7 +115,7 @@ export function PlansSettings() {
           aria-label="Scheme"
           value={name}
           onChange={(event) => pick(event.target.value)}
-          className="rounded border border-border bg-transparent px-1 py-0.5 text-[11px]"
+          className="rounded-control border border-outline bg-transparent px-1 py-0.5 text-[11px]"
         >
           {Object.keys(plans).map((scheme) => (
             <option key={scheme} value={scheme}>
@@ -127,7 +127,7 @@ export function PlansSettings() {
           aria-label="Scheme name"
           value={name}
           onChange={(event) => rename(event.target.value)}
-          className="w-36 rounded border border-border bg-transparent px-1 py-0.5 text-[11px]"
+          className="w-36 rounded-control border border-outline bg-transparent px-1 py-0.5 text-[11px]"
         />
         <button type="button" className={button} onClick={create}>
           New scheme
@@ -167,7 +167,7 @@ export function PlansSettings() {
         </thead>
         <tbody>
           {draft.partials.map((partial, index) => (
-            <tr key={index} className="border-t border-border">
+            <tr key={index} className="border-t border-outline">
               <td className="py-1">
                 <input
                   aria-label={`Partial R ${index + 1}`}

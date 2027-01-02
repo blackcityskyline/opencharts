@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AccountsPanel } from "@/pages/trading/AccountsPanel";
@@ -43,7 +43,7 @@ function state(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function renderBottom(tab: "positions" | "history" | "transactions", overrides = {}) {
+function renderBottom(tab: "positions" | "history" | "transactions") {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>

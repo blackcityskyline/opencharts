@@ -129,7 +129,7 @@ export function PanelResizeHandle({
     >
       <div
         className={cn(
-          "rounded-full bg-transparent transition-colors group-hover:bg-primary/60 group-focus-visible:bg-primary/60",
+          "rounded-pill bg-transparent transition-colors group-hover:bg-primary/60 group-focus-visible:bg-primary/60",
           axis === "x" ? "h-10 w-[2px]" : "h-[2px] w-10",
         )}
       />

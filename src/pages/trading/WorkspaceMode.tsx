@@ -221,15 +221,15 @@ function ModeMenu({
           }
         }}
         className={cn(
-          "flex min-h-7 shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors",
+          "flex min-h-7 shrink-0 items-center gap-1 rounded-control px-2 py-1 text-xs font-medium transition-colors",
           open
             ? "bg-secondary text-foreground"
             : "text-muted-foreground hover:bg-secondary/80 hover:text-foreground",
         )}
       >
-        <CurrentIcon className="h-3.5 w-3.5" aria-hidden="true" />
+        <CurrentIcon className="icon-sm" aria-hidden="true" />
         <span>{current.label}</span>
-        <ChevronDown className={cn("h-3 w-3 transition-transform", open && "rotate-180")} />
+        <ChevronDown className={cn("icon-xs transition-transform", open && "rotate-180")} />
       </button>
       {open && (
         <div
@@ -249,7 +249,7 @@ function ModeMenu({
               }
             }
           }}
-          className="absolute left-0 top-full z-[90] mt-1 min-w-44 overflow-y-auto rounded-lg border border-border bg-card py-1 text-xs shadow-2xl"
+          className="absolute left-0 top-full z-[90] mt-1 min-w-44 overflow-y-auto rounded-panel border border-outline bg-card py-1 text-xs shadow-2xl"
         >
           {MODES.map(({ id, label, shortcut, icon: Icon }) => (
             <button
@@ -267,7 +267,7 @@ function ModeMenu({
                 mode === id && "bg-primary/15 text-primary",
               )}
             >
-              <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <Icon className="icon-sm shrink-0" aria-hidden="true" />
               <span className="flex-1">{label}</span>
               <span className="text-[10px] tabular-nums text-muted-foreground/70">{shortcut}</span>
             </button>

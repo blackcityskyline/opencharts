@@ -123,7 +123,7 @@ function RDistribution({ trades }: { trades: ExperimentTrade[] }) {
       {buckets.map(([label, count]) => (
         <div key={label} className="flex items-center gap-2 text-xs">
           <span className="w-10 font-mono text-muted-foreground">{label}</span>
-          <span className="h-1.5 rounded bg-sky-500" style={{ width: `${(count / top) * 100}%` }} />
+          <span className="h-1.5 rounded-control bg-sky-500" style={{ width: `${(count / top) * 100}%` }} />
           <span className="tabular-nums">{count}</span>
         </div>
       ))}
@@ -138,7 +138,7 @@ function GroupTable({ title, groups }: { title: string; groups: ExperimentGroup[
       <table className="w-full text-left text-xs">
         <tbody>
           {groups.map((group) => (
-            <tr key={group.key} className="border-t border-border/50">
+            <tr key={group.key} className="border-t border-outline">
               <td className="py-0.5 font-mono">{group.key}</td>
               <td className="text-right">{group.stats.count}</td>
               <td className="text-right">{percent(group.stats.winRate)}</td>
@@ -183,7 +183,7 @@ function RunReport({ report }: { report: ExperimentReport }) {
       ? report.trades.reduce((sum, trade) => sum + (trade.mfe ?? 0), 0) / report.trades.length
       : null;
   return (
-    <section className="mt-3 rounded border border-border p-3" aria-label="Run report">
+    <section className="mt-3 rounded-control border border-outline p-3" aria-label="Run report">
       <header className="mb-2 flex items-center justify-between">
         <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
           Report {report.run}
@@ -191,14 +191,14 @@ function RunReport({ report }: { report: ExperimentReport }) {
         <div className="flex items-center gap-2">
           <button
             type="button"
-            className="rounded border border-border px-2 py-0.5 text-[11px] hover:bg-muted"
+            className="rounded-control border border-outline px-2 py-0.5 text-[11px] hover:bg-muted"
             onClick={onChart}
           >
             Show on chart
           </button>
           <button
             type="button"
-            className="rounded border border-border px-2 py-0.5 text-[11px] hover:bg-muted"
+            className="rounded-control border border-outline px-2 py-0.5 text-[11px] hover:bg-muted"
             onClick={stepThrough}
           >
             Step {step + 1}/{report.trades.length || 0}
@@ -276,7 +276,7 @@ function RunReport({ report }: { report: ExperimentReport }) {
         </thead>
         <tbody>
           {report.trades.map((trade, index) => (
-            <tr key={`${trade.openedAt}-${index}`} className="border-t border-border/50">
+            <tr key={`${trade.openedAt}-${index}`} className="border-t border-outline">
               <td className="py-0.5 font-mono">
                 {new Date(trade.closedAt * 1000).toISOString().slice(0, 16).replace("T", " ")}
               </td>
@@ -367,7 +367,7 @@ export function ExperimentsPanel({ baseUrl }: { baseUrl: string }) {
   const rows = left ? pairs(left) : [];
 
   return (
-    <section className="mt-4 rounded-md border border-border p-3" aria-label="Experiment records">
+    <section className="mt-4 rounded-control border border-outline p-3" aria-label="Experiment records">
       <header className="mb-2 flex items-center justify-between">
         <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
           Experiments
@@ -403,7 +403,7 @@ export function ExperimentsPanel({ baseUrl }: { baseUrl: string }) {
           </thead>
           <tbody>
             {runs.map((run) => (
-              <tr key={run.id} className="border-t border-border/60">
+              <tr key={run.id} className="border-t border-outline">
                 <td>
                   <input
                     type="checkbox"
@@ -421,14 +421,14 @@ export function ExperimentsPanel({ baseUrl }: { baseUrl: string }) {
                 <td className="text-right">
                   <button
                     type="button"
-                    className="mr-1 rounded border border-border px-2 py-0.5 hover:bg-muted"
+                    className="mr-1 rounded-control border border-outline px-2 py-0.5 hover:bg-muted"
                     onClick={() => void openReport(run.id)}
                   >
                     Report
                   </button>
                   <button
                     type="button"
-                    className="rounded border border-border px-2 py-0.5 hover:bg-muted"
+                    className="rounded-control border border-outline px-2 py-0.5 hover:bg-muted"
                     onClick={() => void rerun(run.id)}
                   >
                     Re-run

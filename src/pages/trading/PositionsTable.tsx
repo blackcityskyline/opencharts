@@ -2,6 +2,8 @@ import { useState } from "react";
 import { toast } from "../../services/toast.ts";
 import { X, Scissors } from "lucide-react";
 import { formatNumber, formatCurrency, formatDate, cn, pnlClass } from "../../lib/utils.ts";
+import { EmptyState } from "../../components/ui/empty-state.tsx";
+import { openOrderTicket } from "./settings-event.ts";
 
 interface PositionRow {
   id: string;
@@ -45,9 +47,10 @@ export function PositionsTable({
 
   if (positions.length === 0) {
     return (
-      <div className="flex items-center justify-center h-full text-muted-foreground text-xs">
-        No open positions
-      </div>
+      <EmptyState
+        sentence="No open positions."
+        action={{ label: "Open order ticket", onClick: openOrderTicket }}
+      />
     );
   }
 
@@ -149,7 +152,7 @@ export function PositionsTable({
                     min={0}
                     max={p.quantity}
                     step="any"
-                    className="w-16 h-5 text-[10px] rounded border border-border bg-background px-1 font-mono"
+                    className="w-16 h-5 text-[10px] rounded-control border border-outline bg-background px-1 font-mono"
                     autoFocus
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
@@ -169,7 +172,7 @@ export function PositionsTable({
                       e.stopPropagation();
                       handlePartialSubmit(p.id, p.quantity);
                     }}
-                    className="px-1 py-0.5 text-[9px] rounded bg-warning/20 text-warning hover:bg-warning/30"
+                    className="px-1 py-0.5 text-[9px] rounded-control bg-warning/20 text-warning hover:bg-warning/30"
                   >
                     Go
                   </button>
@@ -179,7 +182,7 @@ export function PositionsTable({
                       setPartialCloseId(null);
                       setPartialQty("");
                     }}
-                    className="px-1 py-0.5 text-[9px] rounded bg-secondary text-muted-foreground hover:bg-secondary/80"
+                    className="px-1 py-0.5 text-[9px] rounded-control bg-secondary text-muted-foreground hover:bg-secondary/80"
                   >
                     <X className="h-2.5 w-2.5" />
                   </button>
@@ -192,7 +195,7 @@ export function PositionsTable({
                         e.stopPropagation();
                         onModify(p);
                       }}
-                      className="px-1.5 py-0.5 text-[10px] rounded bg-accent/20 text-accent hover:bg-accent/30"
+                      className="px-1.5 py-0.5 text-[10px] rounded-control bg-accent/20 text-accent hover:bg-accent/30"
                     >
                       Modify
                     </button>
@@ -204,7 +207,7 @@ export function PositionsTable({
                         setPartialCloseId(p.id);
                         setPartialQty("");
                       }}
-                      className="px-1.5 py-0.5 text-[10px] rounded bg-warning/20 text-warning hover:bg-warning/30 flex items-center gap-0.5"
+                      className="px-1.5 py-0.5 text-[10px] rounded-control bg-warning/20 text-warning hover:bg-warning/30 flex items-center gap-0.5"
                       title="Partial Close"
                     >
                       <Scissors className="h-2.5 w-2.5" /> Partial
@@ -215,7 +218,7 @@ export function PositionsTable({
                       e.stopPropagation();
                       onClose(p.id);
                     }}
-                    className="px-1.5 py-0.5 text-[10px] rounded bg-destructive/20 text-destructive hover:bg-destructive/30"
+                    className="px-1.5 py-0.5 text-[10px] rounded-control bg-destructive/20 text-destructive hover:bg-destructive/30"
                   >
                     Close
                   </button>

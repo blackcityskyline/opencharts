@@ -252,20 +252,20 @@ export function PositionModifyDialog({
     <>
       <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm" onClick={onClose} />
       <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-        <div className="w-full max-w-md bg-card border border-border rounded-xl shadow-2xl shadow-black/40 overflow-hidden">
+        <div className="w-full max-w-md bg-card border border-outline rounded-panel shadow-2xl shadow-black/40 overflow-hidden">
           {/* Header */}
-          <div className="flex items-center justify-between px-5 py-3 border-b border-border/60 bg-secondary/50">
+          <div className="flex items-center justify-between px-5 py-3 border-b border-outline bg-secondary/50">
             <div className="flex items-center gap-3">
               <div
                 className={cn(
-                  "p-1.5 rounded-lg",
+                  "p-1.5 rounded-panel",
                   position.side === "LONG" ? "bg-buy/15 text-buy" : "bg-sell/15 text-sell",
                 )}
               >
                 {position.side === "LONG" ? (
-                  <TrendingUp className="h-4 w-4" />
+                  <TrendingUp className="icon-md" />
                 ) : (
-                  <TrendingDown className="h-4 w-4" />
+                  <TrendingDown className="icon-md" />
                 )}
               </div>
               <div>
@@ -276,12 +276,12 @@ export function PositionModifyDialog({
               </div>
             </div>
             <Button variant="ghost" size="sm" className="h-7 w-7 p-0" onClick={onClose}>
-              <X className="h-4 w-4" />
+              <X className="icon-md" />
             </Button>
           </div>
 
           {/* Current Status */}
-          <div className="px-5 py-3 grid grid-cols-3 gap-3 border-b border-border/40 text-center">
+          <div className="px-5 py-3 grid grid-cols-3 gap-3 border-b border-outline text-center">
             <div>
               <div className="text-[10px] text-muted-foreground">Current</div>
               <div className="text-sm font-mono font-semibold">{formatNumber(currentPrice, 5)}</div>
@@ -315,9 +315,9 @@ export function PositionModifyDialog({
 
           {/* Disconnected warning */}
           {!isFeedConnected && (
-            <div className="mx-5 mt-3 bg-destructive/10 border border-destructive/30 rounded px-3 py-2 text-center">
+            <div className="mx-5 mt-3 bg-destructive/10 border border-outline rounded-control px-3 py-2 text-center">
               <div className="flex items-center justify-center gap-1.5 text-destructive text-xs font-semibold">
-                <WifiOff className="h-3.5 w-3.5" />
+                <WifiOff className="icon-sm" />
                 Data Feed Disconnected
               </div>
               <p className="text-[10px] text-muted-foreground mt-0.5">
@@ -327,28 +327,28 @@ export function PositionModifyDialog({
           )}
 
           {/* Tabs */}
-          <div className="flex border-b border-border/40">
+          <div className="flex border-b border-outline">
             <button
               className={cn(
                 "flex-1 py-2 text-xs font-medium",
                 activeTab === "modify"
-                  ? "text-accent border-b-2 border-accent"
+                  ? "text-accent border-b-2 border-outline"
                   : "text-muted-foreground",
               )}
               onClick={() => setActiveTab("modify")}
             >
-              <SlidersHorizontal className="h-3 w-3 inline mr-1" /> Modify TP/SL
+              <SlidersHorizontal className="icon-xs inline mr-1" /> Modify TP/SL
             </button>
             <button
               className={cn(
                 "flex-1 py-2 text-xs font-medium",
                 activeTab === "partial"
-                  ? "text-accent border-b-2 border-accent"
+                  ? "text-accent border-b-2 border-outline"
                   : "text-muted-foreground",
               )}
               onClick={() => setActiveTab("partial")}
             >
-              <ArrowLeftRight className="h-3 w-3 inline mr-1" /> Partial Close
+              <ArrowLeftRight className="icon-xs inline mr-1" /> Partial Close
             </button>
           </div>
 
@@ -360,7 +360,7 @@ export function PositionModifyDialog({
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-center gap-1">
-                      <Target className="h-3 w-3 text-buy" /> Take Profit
+                      <Target className="icon-xs text-buy" /> Take Profit
                     </label>
                     {tpPnl !== null && (
                       <span
@@ -398,7 +398,7 @@ export function PositionModifyDialog({
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="text-[10px] text-muted-foreground uppercase tracking-wider flex items-center gap-1">
-                      <Shield className="h-3 w-3 text-sell" /> Stop Loss
+                      <Shield className="icon-xs text-sell" /> Stop Loss
                     </label>
                     {slPnl !== null && (
                       <span
@@ -444,7 +444,7 @@ export function PositionModifyDialog({
 
                 {/* Risk/Reward */}
                 {riskReward !== null && (
-                  <div className="bg-secondary/50 rounded-lg p-2 text-center">
+                  <div className="bg-secondary/50 rounded-panel p-2 text-center">
                     <span className="text-[10px] text-muted-foreground">Risk:Reward</span>
                     <span
                       className={cn(
@@ -509,9 +509,9 @@ export function PositionModifyDialog({
                         key={pct}
                         onClick={() => setPartialQty(isFutures ? String(amt) : amt.toFixed(2))}
                         className={cn(
-                          "text-[10px] py-1.5 rounded border border-border transition-colors",
+                          "text-[10px] py-1.5 rounded-control border border-outline transition-colors",
                           parseFloat(partialQty) === amt
-                            ? "bg-accent/15 text-accent border-accent/30"
+                            ? "bg-accent/15 text-accent border-outline"
                             : "hover:bg-secondary",
                         )}
                       >

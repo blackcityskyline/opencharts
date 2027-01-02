@@ -39,9 +39,9 @@ export function NewsFeed({ symbol }: { symbol: string }) {
       <CardHeader className="p-3 pb-0">
         <CardTitle className="text-sm flex items-center justify-between gap-2">
           <span className="flex items-center gap-2">
-            <Globe className="h-4 w-4 text-accent" /> Market News
+            <Globe className="icon-md text-accent" /> Market News
           </span>
-          <span className="text-[9px] font-medium uppercase tracking-wide px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
+          <span className="text-[9px] font-medium uppercase tracking-wide px-1.5 py-0.5 rounded-control bg-muted text-muted-foreground">
             Sample data
           </span>
         </CardTitle>
@@ -53,7 +53,7 @@ export function NewsFeed({ symbol }: { symbol: string }) {
         {SAMPLE_HEADLINES.map((item) => (
           <div
             key={item.id}
-            className="flex items-start gap-2 py-1.5 border-b border-border/30 last:border-0"
+            className="flex items-start gap-2 py-1.5 border-b border-outline last:border-0"
           >
             <div className="flex-1 min-w-0">
               <p className="text-xs font-medium leading-tight line-clamp-2">{item.title}</p>
@@ -66,7 +66,7 @@ export function NewsFeed({ symbol }: { symbol: string }) {
             </div>
             <span
               className={cn(
-                "text-[9px] font-medium px-1.5 py-0.5 rounded shrink-0",
+                "text-[9px] font-medium px-1.5 py-0.5 rounded-control shrink-0",
                 IMPACT_COLORS[item.impact],
               )}
             >

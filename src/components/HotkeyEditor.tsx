@@ -122,36 +122,36 @@ export function HotkeyEditor() {
       <div
         role="dialog"
         aria-label="Hotkeys"
-        className="flex max-h-[80vh] w-[620px] max-w-[94vw] flex-col overflow-hidden rounded-lg border border-border bg-card shadow-2xl"
+        className="flex max-h-[80vh] w-[620px] max-w-[94vw] flex-col overflow-hidden rounded-panel border border-outline bg-card shadow-2xl"
         onClick={(event) => event.stopPropagation()}
       >
-        <div className="flex items-center gap-2 border-b border-border px-3 py-2">
+        <div className="flex items-center gap-2 border-b border-outline px-3 py-2">
           <h2 className="text-sm font-semibold">Hotkeys</h2>
           <span className="text-xs text-muted-foreground">profile: {active}</span>
           <button
             type="button"
             aria-label="Close hotkeys"
-            className="ml-auto rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
+            className="ml-auto rounded-control p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
             onClick={() => setOpen(false)}
           >
-            <X className="h-4 w-4" aria-hidden />
+            <X className="icon-md" aria-hidden />
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2 border-b border-outline px-3 py-2 text-xs">
           <input
             aria-label="Search commands"
             placeholder="Search commands"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            className="min-w-[160px] flex-1 rounded border border-border bg-secondary px-2 py-1"
+            className="min-w-[160px] flex-1 rounded-control border border-outline bg-secondary px-2 py-1"
           />
           {profiles.map((name) => (
             <button
               key={name}
               type="button"
               aria-pressed={name === active}
-              className="rounded border border-border px-2 py-0.5 hover:border-primary aria-pressed:border-primary"
+              className="rounded-control border border-outline px-2 py-0.5 hover:border-outline aria-pressed:border-outline"
               onClick={() => switchProfile(name)}
             >
               {name}
@@ -164,11 +164,11 @@ export function HotkeyEditor() {
                 placeholder="new profile"
                 value={profileName}
                 onChange={(event) => setProfileName(event.target.value)}
-                className="w-28 rounded border border-border bg-secondary px-2 py-1"
+                className="w-28 rounded-control border border-outline bg-secondary px-2 py-1"
               />
               <button
                 type="button"
-                className="rounded border border-border px-2 py-0.5 hover:border-primary"
+                className="rounded-control border border-outline px-2 py-0.5 hover:border-outline"
                 onClick={() => {
                   const created = saveProfile(profileName);
                   setNotice(created ? "" : "Refused: three profiles at most, or the name is empty");
@@ -181,7 +181,7 @@ export function HotkeyEditor() {
           )}
           <button
             type="button"
-            className="rounded border border-border px-2 py-0.5 hover:border-primary"
+            className="rounded-control border border-outline px-2 py-0.5 hover:border-outline"
             onClick={() => {
               setFile(exportKeymap());
               setNotice("Exported into the box below");
@@ -191,14 +191,14 @@ export function HotkeyEditor() {
           </button>
           <button
             type="button"
-            className="rounded border border-border px-2 py-0.5 hover:border-primary"
+            className="rounded-control border border-outline px-2 py-0.5 hover:border-outline"
             onClick={applyImport}
           >
             Import
           </button>
           <button
             type="button"
-            className="rounded border border-border px-2 py-0.5 text-muted-foreground hover:border-destructive hover:text-foreground"
+            className="rounded-control border border-outline px-2 py-0.5 text-muted-foreground hover:border-outline hover:text-foreground"
             onClick={() => {
               resetKeymap();
               setNotice("Every key is back to its default");
@@ -208,19 +208,19 @@ export function HotkeyEditor() {
           </button>
         </div>
 
-        {notice && <p className="border-b border-border px-3 py-1 text-xs text-muted-foreground">{notice}</p>}
+        {notice && <p className="border-b border-outline px-3 py-1 text-xs text-muted-foreground">{notice}</p>}
 
         <ul className="min-h-0 flex-1 overflow-y-auto text-xs">
           {visible.map((command) => (
-            <li key={command.id} className="flex items-center gap-2 border-b border-border/40 px-3 py-1">
+            <li key={command.id} className="flex items-center gap-2 border-b border-outline px-3 py-1">
               <span className="flex-1 truncate">{command.title}</span>
-              <kbd className="rounded border border-border px-1.5 py-0.5 font-mono">
+              <kbd className="rounded-control border border-outline px-1.5 py-0.5 font-mono">
                 {keyFor(command) ?? "—"}
               </kbd>
               <button
                 type="button"
                 aria-label={`Rebind ${command.title}`}
-                className="rounded border border-border px-2 py-0.5 hover:border-primary"
+                className="rounded-control border border-outline px-2 py-0.5 hover:border-outline"
                 onClick={() => {
                   setNotice("");
                   setCapturing(command.id);
@@ -231,7 +231,7 @@ export function HotkeyEditor() {
               <button
                 type="button"
                 aria-label={`Reset ${command.title}`}
-                className="rounded border border-border px-2 py-0.5 text-muted-foreground hover:border-primary hover:text-foreground"
+                className="rounded-control border border-outline px-2 py-0.5 text-muted-foreground hover:border-outline hover:text-foreground"
                 onClick={() => resetCommandKey(command.id)}
               >
                 Reset
@@ -240,14 +240,14 @@ export function HotkeyEditor() {
           ))}
         </ul>
 
-        <label className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
+        <label className="border-t border-outline px-3 py-2 text-xs text-muted-foreground">
           Keymap JSON
           <textarea
             aria-label="Keymap JSON"
             value={file}
             onChange={(event) => setFile(event.target.value)}
             spellCheck={false}
-            className="mt-1 h-24 w-full resize-y rounded border border-border bg-secondary p-1 font-mono text-[11px] text-foreground"
+            className="mt-1 h-24 w-full resize-y rounded-control border border-outline bg-secondary p-1 font-mono text-[11px] text-foreground"
           />
         </label>
         <p className="px-3 pb-2 text-[11px] text-muted-foreground">

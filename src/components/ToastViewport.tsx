@@ -113,9 +113,9 @@ export function ToastViewport() {
             key={t.id}
             role={urgent ? "alert" : "status"}
             aria-live={urgent ? "assertive" : "polite"}
-            className="pointer-events-auto flex items-start gap-2.5 rounded-md border border-border bg-card px-3 py-2.5 text-card-foreground shadow-xl"
+            className="pointer-events-auto flex items-start gap-2.5 rounded-control border border-outline bg-card px-3 py-2.5 text-card-foreground shadow-xl"
           >
-            <Icon className={cn("mt-0.5 h-4 w-4 shrink-0", ACCENT[t.type])} aria-hidden="true" />
+            <Icon className={cn("mt-0.5 icon-md shrink-0", ACCENT[t.type])} aria-hidden="true" />
             <div className="min-w-0 flex-1">
               <p className="text-xs font-semibold leading-tight">
                 {t.title}
@@ -132,10 +132,10 @@ export function ToastViewport() {
             <button
               type="button"
               onClick={() => dismiss(t.id)}
-              className="shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground"
+              className="shrink-0 rounded-control p-0.5 text-muted-foreground hover:text-foreground"
               aria-label="Dismiss notification"
             >
-              <X className="h-3.5 w-3.5" aria-hidden="true" />
+              <X className="icon-sm" aria-hidden="true" />
             </button>
           </div>
         );

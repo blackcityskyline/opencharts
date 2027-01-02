@@ -50,12 +50,12 @@ export function AlertsPanel({ alerts, onEdit, onDelete, onUndo, onOpenSettings }
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-center gap-2 border-b border-border/60 bg-card px-3 py-2">
+      <div className="flex items-center gap-2 border-b border-outline bg-card px-3 py-2">
         <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
           Alerts
         </h3>
         {alerts.length > 0 && (
-          <span className="rounded-full bg-secondary px-1.5 text-[9px] tabular-nums text-muted-foreground">
+          <span className="rounded-pill bg-secondary px-1.5 text-[9px] tabular-nums text-muted-foreground">
             {alerts.length}
           </span>
         )}
@@ -64,16 +64,16 @@ export function AlertsPanel({ alerts, onEdit, onDelete, onUndo, onOpenSettings }
           onClick={onOpenSettings}
           aria-label="Alert settings"
           title="Alert settings"
-          className="ml-auto rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
+          className="ml-auto rounded-control p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
         >
-          <Settings className="h-3.5 w-3.5" />
+          <Settings className="icon-sm" />
         </button>
       </div>
 
       {pending && (
         <div
           data-alert-undo
-          className="flex items-center justify-between gap-2 border-b border-border/40 bg-secondary/60 px-3 py-1 text-[10px] text-muted-foreground"
+          className="flex items-center justify-between gap-2 border-b border-outline bg-secondary/60 px-3 py-1 text-[10px] text-muted-foreground"
         >
           <span className="truncate">Deleted {pending.symbol} alert</span>
           <button
@@ -99,12 +99,12 @@ export function AlertsPanel({ alerts, onEdit, onDelete, onUndo, onOpenSettings }
             <div
               key={row.id}
               data-alert-row={row.id}
-              className="group flex items-center gap-2 border-b border-border/30 px-3 py-1.5 text-xs hover:bg-secondary focus-within:bg-secondary"
+              className="group flex items-center gap-2 border-b border-outline px-3 py-1.5 text-xs hover:bg-secondary focus-within:bg-secondary"
             >
               <span
                 aria-label={`Status ${row.status}`}
                 title={row.status}
-                className={cn("h-1.5 w-1.5 shrink-0 rounded-full bg-current", STATUS_STYLE[row.status])}
+                className={cn("h-1.5 w-1.5 shrink-0 rounded-pill bg-current", STATUS_STYLE[row.status])}
               />
               <div className="min-w-0 flex-1">
                 <div className="flex items-baseline gap-1.5">
@@ -126,9 +126,9 @@ export function AlertsPanel({ alerts, onEdit, onDelete, onUndo, onOpenSettings }
                     onClick={() => onEdit(row)}
                     aria-label={`Edit ${row.symbol} ${row.condition} alert`}
                     title="Edit alert"
-                    className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
+                    className="rounded-control p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
                   >
-                    <Pencil className="h-3 w-3" />
+                    <Pencil className="icon-xs" />
                   </button>
                 )}
                 {row.instanceUid && (
@@ -137,9 +137,9 @@ export function AlertsPanel({ alerts, onEdit, onDelete, onUndo, onOpenSettings }
                     onClick={() => remove(row)}
                     aria-label={`Delete ${row.symbol} ${row.condition} alert`}
                     title="Delete alert"
-                    className="rounded p-1 text-muted-foreground hover:bg-destructive/20 hover:text-destructive"
+                    className="rounded-control p-1 text-muted-foreground hover:bg-destructive/20 hover:text-destructive"
                   >
-                    <Trash2 className="h-3 w-3" />
+                    <Trash2 className="icon-xs" />
                   </button>
                 )}
               </div>

@@ -64,14 +64,14 @@ export function Modal({ open, title, onClose, children }: ModalProps) {
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        className="w-full max-w-md rounded-lg border border-border bg-card p-4 text-card-foreground shadow-xl outline-none"
+        className="w-full max-w-md rounded-panel border border-outline bg-card p-4 text-card-foreground shadow-xl outline-none"
       >
         <div className="mb-3 flex items-center justify-between">
           <h2 id={titleId} className="text-sm font-semibold">
             {title}
           </h2>
-          <button type="button" aria-label="Close" onClick={onClose} className="rounded p-1 text-muted-foreground hover:bg-accent">
-            <X className="h-4 w-4" aria-hidden />
+          <button type="button" aria-label="Close" onClick={onClose} className="rounded-control p-1 text-muted-foreground hover:bg-accent">
+            <X className="icon-md" aria-hidden />
           </button>
         </div>
         {children}

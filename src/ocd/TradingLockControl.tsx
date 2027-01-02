@@ -155,18 +155,18 @@ function LockControl({
   }
 
   const icon = state.killSwitch ? (
-    <OctagonX className="h-4 w-4" />
+    <OctagonX className="icon-md" />
   ) : state.unlocked ? (
-    <LockOpen className="h-4 w-4" />
+    <LockOpen className="icon-md" />
   ) : (
-    <Lock className="h-4 w-4" />
+    <Lock className="icon-md" />
   );
 
   const menu = (
     <div
       role="menu"
       aria-label="Trading lock"
-      className={`absolute top-full z-[100] mt-1 w-40 rounded-lg border border-border bg-card py-1 text-xs shadow-xl ${
+      className={`absolute top-full z-[100] mt-1 w-40 rounded-panel border border-outline bg-card py-1 text-xs shadow-xl ${
         variant === "panel" ? "left-0" : "right-0"
       }`}
     >
@@ -176,7 +176,7 @@ function LockControl({
         onClick={() => void lockNow()}
         className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-foreground hover:bg-secondary"
       >
-        <Lock className="h-3.5 w-3.5" />
+        <Lock className="icon-sm" />
         Lock now
       </button>
       <button
@@ -185,7 +185,7 @@ function LockControl({
         onClick={() => void kill()}
         className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-destructive hover:bg-destructive/15"
       >
-        <OctagonX className="h-3.5 w-3.5" />
+        <OctagonX className="icon-sm" />
         Kill switch
       </button>
       {state.killSwitch && (
@@ -198,7 +198,7 @@ function LockControl({
           }}
           className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-foreground hover:bg-secondary"
         >
-          <LockOpen className="h-3.5 w-3.5" />
+          <LockOpen className="icon-sm" />
           Unlock with PIN
         </button>
       )}
@@ -235,7 +235,7 @@ function LockControl({
               setDialog("unlock");
             } else setMenuOpen((open) => !open);
           }}
-          className={`flex items-center rounded-md p-1 hover:bg-secondary ${tone}`}
+          className={`flex items-center rounded-control p-1 hover:bg-secondary ${tone}`}
         >
           {icon}
         </button>
@@ -257,9 +257,9 @@ function LockControl({
             aria-expanded={menuOpen}
             data-glyph="octagon-x"
             onClick={() => setMenuOpen((open) => !open)}
-            className="rounded-md p-1.5 text-destructive hover:bg-secondary"
+            className="rounded-control p-1.5 text-destructive hover:bg-secondary"
           >
-            <OctagonX className="h-4 w-4" />
+            <OctagonX className="icon-md" />
           </button>
         )}
         {menuOpen && state.killSwitch && menu}
@@ -276,7 +276,7 @@ function LockControl({
         title={label}
         data-glyph={glyph}
         onClick={() => setDialog(dialog === "unlock" ? null : "unlock")}
-        className={`flex items-center gap-1 rounded-md px-1.5 py-1.5 hover:bg-secondary ${tone}`}
+        className={`flex items-center gap-1 rounded-control px-1.5 py-1.5 hover:bg-secondary ${tone}`}
       >
         {icon}
       </button>
@@ -285,9 +285,9 @@ function LockControl({
         aria-label="Kill switch"
         title="Kill switch: stop every trade now"
         onClick={() => void kill()}
-        className="rounded-md p-1.5 text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
+        className="rounded-control p-1.5 text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
       >
-        <OctagonX className="h-4 w-4" />
+        <OctagonX className="icon-md" />
       </button>
       {onOpenSettings && (
         <button
@@ -295,9 +295,9 @@ function LockControl({
           aria-label="Trading settings"
           title="Access and trading accounts"
           onClick={onOpenSettings}
-          className="rounded-md p-1.5 text-muted-foreground hover:bg-secondary hover:text-foreground"
+          className="rounded-control p-1.5 text-muted-foreground hover:bg-secondary hover:text-foreground"
         >
-          <Settings className="h-4 w-4" />
+          <Settings className="icon-md" />
         </button>
       )}
       {unlockDialog}
@@ -415,7 +415,7 @@ export function PinPrompt({
               setPin(event.target.value);
               if (errorText) setErrorText(null);
             }}
-            className="w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-base tracking-widest"
+            className="w-full rounded-control border border-outline bg-background px-2 py-1.5 font-mono text-base tracking-widest"
           />
           {!pinSet && (
             <>
@@ -433,7 +433,7 @@ export function PinPrompt({
                   setRepeatPin(event.target.value);
                   if (errorText) setErrorText(null);
                 }}
-                className="w-full rounded-md border border-border bg-background px-2 py-1.5 font-mono text-base tracking-widest"
+                className="w-full rounded-control border border-outline bg-background px-2 py-1.5 font-mono text-base tracking-widest"
               />
             </>
           )}
@@ -479,7 +479,7 @@ export function UnlockDialog({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md space-y-3 rounded-lg border border-border bg-card p-4 text-sm shadow-2xl"
+        className="w-full max-w-md space-y-3 rounded-panel border border-outline bg-card p-4 text-sm shadow-2xl"
         onClick={(event) => event.stopPropagation()}
       >
         <PinPrompt

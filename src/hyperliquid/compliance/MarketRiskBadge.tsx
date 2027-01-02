@@ -16,14 +16,14 @@ export const MarketRiskBadge: FC<{ market: HlMarket }> = ({ market }) => {
       <span
         tabIndex={0}
         aria-describedby={id}
-        className="cursor-help rounded border border-amber-500/60 px-1 text-[10px] font-medium uppercase leading-4 tracking-wide text-amber-500 outline-none focus-visible:ring-1 focus-visible:ring-amber-500"
+        className="cursor-help rounded-control border border-outline px-1 text-[10px] font-medium uppercase leading-4 tracking-wide text-amber-500 outline-none focus-visible:ring-1 focus-visible:ring-amber-500"
       >
         HIP-3
       </span>
       <span
         id={id}
         role="tooltip"
-        className="pointer-events-none absolute left-0 top-full z-50 mt-1 hidden w-64 rounded-md border border-border bg-popover p-2 text-xs normal-case tracking-normal text-popover-foreground shadow-lg group-focus-within:block group-hover:block"
+        className="pointer-events-none absolute left-0 top-full z-50 mt-1 hidden w-64 rounded-control border border-outline bg-popover p-2 text-xs normal-case tracking-normal text-popover-foreground shadow-lg group-focus-within:block group-hover:block"
       >
         <strong className="mb-1 block">{notice.title}</strong>
         {notice.body}

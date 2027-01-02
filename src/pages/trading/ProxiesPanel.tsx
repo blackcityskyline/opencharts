@@ -150,7 +150,7 @@ export function ProxiesPanel({
   };
 
   return (
-    <div className="space-y-2 border-t border-border pt-2">
+    <div className="space-y-2 border-t border-outline pt-2">
       <div>
         <p className="text-[11px] font-medium text-foreground">Proxies</p>
         <p className="text-[11px] text-muted-foreground">
@@ -165,7 +165,7 @@ export function ProxiesPanel({
 
       <ul className="space-y-1">
         {rows.map((row) => (
-          <li key={row.id} className="rounded border border-border bg-secondary/20 px-2 py-1.5">
+          <li key={row.id} className="rounded-control border border-outline bg-secondary/20 px-2 py-1.5">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
@@ -185,29 +185,29 @@ export function ProxiesPanel({
                   onClick={() => void test(row)}
                   title="Test"
                   aria-label={`Test ${row.name}`}
-                  className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
+                  className="rounded-control p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
                 >
                   {busy === row.id ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
+                    <Loader2 className="icon-xs animate-spin" />
                   ) : (
-                    <Zap className="h-3 w-3" />
+                    <Zap className="icon-xs" />
                   )}
                 </button>
                 <button
                   onClick={() => start(row)}
                   title="Edit"
                   aria-label={`Edit ${row.name}`}
-                  className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
+                  className="rounded-control p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
                 >
-                  <Pencil className="h-3 w-3" />
+                  <Pencil className="icon-xs" />
                 </button>
                 <button
                   onClick={() => void remove(row)}
                   title="Delete"
                   aria-label={`Delete ${row.name}`}
-                  className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-red-400"
+                  className="rounded-control p-1 text-muted-foreground hover:bg-secondary hover:text-red-400"
                 >
-                  <Trash2 className="h-3 w-3" />
+                  <Trash2 className="icon-xs" />
                 </button>
               </div>
             </div>
@@ -216,14 +216,14 @@ export function ProxiesPanel({
       </ul>
 
       {editing && (
-        <div className="space-y-1 rounded border border-border p-2">
+        <div className="space-y-1 rounded-control border border-outline p-2">
           <label className="block text-[11px] text-muted-foreground">
             Name
             <input
               aria-label="Proxy name"
               value={form.name}
               onChange={(event) => setForm({ ...form, name: event.target.value })}
-              className="mt-0.5 w-full rounded border border-border bg-background px-1.5 py-1 text-[11px] text-foreground"
+              className="mt-0.5 w-full rounded-control border border-outline bg-background px-1.5 py-1 text-[11px] text-foreground"
             />
           </label>
           <label className="block text-[11px] text-muted-foreground">
@@ -232,7 +232,7 @@ export function ProxiesPanel({
               aria-label="Proxy kind"
               value={form.kind}
               onChange={(event) => setForm({ ...form, kind: event.target.value as ProxyKind })}
-              className="mt-0.5 w-full rounded border border-border bg-background px-1.5 py-1 text-[11px] text-foreground"
+              className="mt-0.5 w-full rounded-control border border-outline bg-background px-1.5 py-1 text-[11px] text-foreground"
             >
               {PROXY_KINDS.map((kind) => (
                 <option key={kind.id} value={kind.id} title={kind.help}>
@@ -249,7 +249,7 @@ export function ProxiesPanel({
                 value={form.host}
                 placeholder="127.0.0.1"
                 onChange={(event) => setForm({ ...form, host: event.target.value })}
-                className="mt-0.5 w-full rounded border border-border bg-background px-1.5 py-1 text-[11px] text-foreground"
+                className="mt-0.5 w-full rounded-control border border-outline bg-background px-1.5 py-1 text-[11px] text-foreground"
               />
             </label>
             <label className="block w-20 text-[11px] text-muted-foreground">
@@ -259,7 +259,7 @@ export function ProxiesPanel({
                 value={form.port}
                 inputMode="numeric"
                 onChange={(event) => setForm({ ...form, port: event.target.value })}
-                className="mt-0.5 w-full rounded border border-border bg-background px-1.5 py-1 text-[11px] text-foreground"
+                className="mt-0.5 w-full rounded-control border border-outline bg-background px-1.5 py-1 text-[11px] text-foreground"
               />
             </label>
           </div>
@@ -270,7 +270,7 @@ export function ProxiesPanel({
                 aria-label="Proxy username"
                 value={form.username}
                 onChange={(event) => setForm({ ...form, username: event.target.value })}
-                className="mt-0.5 w-full rounded border border-border bg-background px-1.5 py-1 text-[11px] text-foreground"
+                className="mt-0.5 w-full rounded-control border border-outline bg-background px-1.5 py-1 text-[11px] text-foreground"
               />
             </label>
             <label className="block flex-1 text-[11px] text-muted-foreground">
@@ -281,14 +281,14 @@ export function ProxiesPanel({
                 value={form.password}
                 placeholder={editing === "new" ? "" : "unchanged"}
                 onChange={(event) => setForm({ ...form, password: event.target.value })}
-                className="mt-0.5 w-full rounded border border-border bg-background px-1.5 py-1 text-[11px] text-foreground"
+                className="mt-0.5 w-full rounded-control border border-outline bg-background px-1.5 py-1 text-[11px] text-foreground"
               />
             </label>
           </div>
           <div className="flex gap-1 pt-0.5">
             <button
               onClick={() => void submit()}
-              className="rounded border border-border px-2 py-1 text-[11px] text-foreground hover:bg-secondary"
+              className="rounded-control border border-outline px-2 py-1 text-[11px] text-foreground hover:bg-secondary"
             >
               Save
             </button>
@@ -297,7 +297,7 @@ export function ProxiesPanel({
                 setEditing(null);
                 setForm(EMPTY);
               }}
-              className="rounded px-2 py-1 text-[11px] text-muted-foreground hover:bg-secondary"
+              className="rounded-control px-2 py-1 text-[11px] text-muted-foreground hover:bg-secondary"
             >
               Cancel
             </button>
@@ -313,15 +313,15 @@ export function ProxiesPanel({
             value={target}
             placeholder="api-fxtrade.oanda.com"
             onChange={(event) => setTarget(event.target.value)}
-            className="mt-0.5 w-full rounded border border-border bg-background px-1.5 py-1 text-[11px] text-foreground"
+            className="mt-0.5 w-full rounded-control border border-outline bg-background px-1.5 py-1 text-[11px] text-foreground"
           />
         </label>
         {!editing && (
           <button
             onClick={() => start("new")}
-            className="flex items-center gap-1 rounded border border-border px-2 py-1 text-[11px] text-foreground hover:bg-secondary"
+            className="flex items-center gap-1 rounded-control border border-outline px-2 py-1 text-[11px] text-foreground hover:bg-secondary"
           >
-            <Plus className="h-3 w-3" />
+            <Plus className="icon-xs" />
             Add proxy
           </button>
         )}

@@ -43,7 +43,7 @@ export function StrategyTab() {
           onChange={(event) => setText(event.target.value)}
           rows={14}
           placeholder={"Markdown. Setup, entry, risk, what makes a trade valid."}
-          className="mt-1 w-full resize-y rounded border border-border bg-background px-2 py-1 font-mono text-[11px] text-foreground"
+          className="mt-1 w-full resize-y rounded-control border border-outline bg-background px-2 py-1 font-mono text-[11px] text-foreground"
         />
       </label>
       <div className="flex items-center justify-between">
@@ -54,7 +54,7 @@ export function StrategyTab() {
           type="button"
           disabled={!loaded || busy}
           onClick={save}
-          className="rounded bg-primary px-3 py-1 text-[11px] font-medium text-primary-foreground disabled:opacity-50"
+          className="rounded-control bg-primary px-3 py-1 text-[11px] font-medium text-primary-foreground disabled:opacity-50"
         >
           {busy ? "Saving…" : "Save"}
         </button>

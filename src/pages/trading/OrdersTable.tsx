@@ -1,4 +1,6 @@
 import { formatNumber, formatDate } from "../../lib/utils.ts";
+import { EmptyState } from "../../components/ui/empty-state.tsx";
+import { openOrderTicket } from "./settings-event.ts";
 
 interface OrderRow {
   id: string;
@@ -27,9 +29,10 @@ export function OrdersTable({
 }) {
   if (orders.length === 0) {
     return (
-      <div className="flex items-center justify-center h-full text-muted-foreground text-xs">
-        No pending orders
-      </div>
+      <EmptyState
+        sentence="No pending orders."
+        action={{ label: "Open order ticket", onClick: openOrderTicket }}
+      />
     );
   }
 
@@ -93,7 +96,7 @@ export function OrdersTable({
                       e.stopPropagation();
                       onModify(o);
                     }}
-                    className="px-1.5 py-0.5 text-[10px] rounded bg-accent/20 text-accent hover:bg-accent/30"
+                    className="px-1.5 py-0.5 text-[10px] rounded-control bg-accent/20 text-accent hover:bg-accent/30"
                   >
                     Modify
                   </button>
@@ -103,7 +106,7 @@ export function OrdersTable({
                     e.stopPropagation();
                     onCancel(o.id);
                   }}
-                  className="px-1.5 py-0.5 text-[10px] rounded bg-warning/20 text-warning hover:bg-warning/30"
+                  className="px-1.5 py-0.5 text-[10px] rounded-control bg-warning/20 text-warning hover:bg-warning/30"
                 >
                   Cancel
                 </button>

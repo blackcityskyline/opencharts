@@ -25,14 +25,14 @@ export function UnprotectedFillPrompt() {
     <div
       role="alertdialog"
       aria-label="Open without protection"
-      className="pointer-events-auto fixed bottom-16 left-1/2 z-[70] w-[420px] max-w-[94vw] -translate-x-1/2 rounded border border-warning/60 bg-card p-3 text-[12px] text-foreground shadow-xl"
+      className="pointer-events-auto fixed bottom-16 left-1/2 z-[70] w-[420px] max-w-[94vw] -translate-x-1/2 rounded-control border border-outline bg-card p-3 text-[12px] text-foreground shadow-xl"
     >
       <h2 className="mb-1 text-sm font-semibold">open without protection</h2>
       <ul>
         {fills.map((fill) => (
           <li
             key={`${fill.account}:${fill.positionId}`}
-            className="border-t border-border py-2 first:border-t-0"
+            className="border-t border-outline py-2 first:border-t-0"
           >
             <div className="flex justify-between gap-2">
               <span>
@@ -46,7 +46,7 @@ export function UnprotectedFillPrompt() {
             <div className="mt-1.5 flex gap-2">
               <button
                 type="button"
-                className="rounded border border-primary bg-primary/10 px-2 py-0.5"
+                className="rounded-control border border-outline bg-primary/10 px-2 py-0.5"
                 onClick={() =>
                   void protectUnprotected(fill).catch((error) => fail("Set protection", error))
                 }
@@ -55,7 +55,7 @@ export function UnprotectedFillPrompt() {
               </button>
               <button
                 type="button"
-                className="rounded border border-border px-2 py-0.5"
+                className="rounded-control border border-outline px-2 py-0.5"
                 onClick={() =>
                   void closeUnprotected(fill).catch((error) => fail("Close", error))
                 }

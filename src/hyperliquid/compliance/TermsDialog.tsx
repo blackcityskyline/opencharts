@@ -76,7 +76,7 @@ export function TermsDialog({ onAccept }: TermsDialogProps) {
         aria-labelledby={titleId}
         aria-describedby={descId}
         tabIndex={-1}
-        className="flex max-h-[92vh] w-full max-w-lg flex-col rounded-lg border border-border bg-card p-5 text-card-foreground shadow-xl outline-none"
+        className="flex max-h-[92vh] w-full max-w-lg flex-col rounded-panel border border-outline bg-card p-5 text-card-foreground shadow-xl outline-none"
       >
         <h2 id={titleId} className="mb-1 text-base font-semibold">
           Before you trade
@@ -92,7 +92,7 @@ export function TermsDialog({ onAccept }: TermsDialogProps) {
                 <input
                   id={inputId}
                   type="checkbox"
-                  className="mt-1 h-4 w-4 shrink-0"
+                  className="mt-1 icon-md shrink-0"
                   checked={checked.has(it.id)}
                   onChange={() => toggle(it.id)}
                 />
@@ -107,7 +107,7 @@ export function TermsDialog({ onAccept }: TermsDialogProps) {
           type="button"
           disabled={!all}
           onClick={onAccept}
-          className="rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:cursor-not-allowed disabled:opacity-50"
+          className="rounded-control bg-primary px-4 py-2 text-sm font-medium text-primary-foreground disabled:cursor-not-allowed disabled:opacity-50"
         >
           I understand and agree
         </button>

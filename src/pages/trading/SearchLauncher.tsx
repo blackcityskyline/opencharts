@@ -495,13 +495,13 @@ export function SearchLauncher({
       <div
         role="dialog"
         aria-label="Search launcher"
-        className="flex max-h-[84vh] w-[min(1160px,96vw)] flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xl"
+        className="flex max-h-[84vh] w-[min(1160px,96vw)] flex-col overflow-hidden rounded-panel border border-outline bg-card shadow-2xl"
         onClick={(event) => event.stopPropagation()}
       >
-        <div className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-3">
-          <Search className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <div className="flex shrink-0 items-center gap-2 border-b border-outline px-4 py-3">
+          <Search className="icon-md shrink-0 text-muted-foreground" aria-hidden="true" />
           {chipVisible && (
-            <span className="inline-flex max-w-[220px] shrink-0 items-center gap-1 rounded-full border border-border bg-secondary/60 px-2 py-0.5 text-xs font-semibold text-foreground">
+            <span className="inline-flex max-w-[220px] shrink-0 items-center gap-1 rounded-pill border border-outline bg-secondary/60 px-2 py-0.5 text-xs font-semibold text-foreground">
               <span className="truncate">{selectedSymbol}</span>
               <button
                 type="button"
@@ -511,9 +511,9 @@ export function SearchLauncher({
                   setChipVisible(false);
                   inputRef.current?.focus();
                 }}
-                className="rounded-full p-0.5 text-muted-foreground hover:bg-background hover:text-foreground"
+                className="rounded-pill p-0.5 text-muted-foreground hover:bg-background hover:text-foreground"
               >
-                <X className="h-3 w-3" />
+                <X className="icon-xs" />
               </button>
             </span>
           )}
@@ -537,7 +537,7 @@ export function SearchLauncher({
         <div
           role="tablist"
           aria-label="Categories"
-          className="flex shrink-0 flex-wrap items-center gap-1 border-b border-border px-3 py-2"
+          className="flex shrink-0 flex-wrap items-center gap-1 border-b border-outline px-3 py-2"
         >
           {tabs.map((entry) => (
             <button
@@ -550,9 +550,9 @@ export function SearchLauncher({
                 setActiveIndex(0);
               }}
               className={cn(
-                "rounded-full border px-3 py-1 text-xs transition-colors",
+                "rounded-pill border px-3 py-1 text-xs transition-colors",
                 activeTab === entry.id
-                  ? "border-primary/30 bg-primary/15 font-semibold text-primary"
+                  ? "border-outline bg-primary/15 font-semibold text-primary"
                   : "border-transparent text-muted-foreground hover:bg-secondary hover:text-foreground",
               )}
             >
@@ -564,7 +564,7 @@ export function SearchLauncher({
         <div className="grid min-h-0 flex-1 grid-cols-[190px_minmax(0,1fr)_280px] max-lg:grid-cols-[160px_minmax(0,1fr)]">
           <section
             aria-label="Browse"
-            className="min-h-0 overflow-y-auto border-r border-border px-3 py-3 text-xs"
+            className="min-h-0 overflow-y-auto border-r border-outline px-3 py-3 text-xs"
           >
             <h3 className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
               Browse
@@ -641,7 +641,7 @@ export function SearchLauncher({
             )}
           </section>
 
-          <section aria-label="Assets" className="min-h-0 overflow-y-auto border-r border-border">
+          <section aria-label="Assets" className="min-h-0 overflow-y-auto border-r border-outline">
             <h3 className="px-3 pt-3 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
               Assets
             </h3>
@@ -652,7 +652,7 @@ export function SearchLauncher({
                   aria-selected="true"
                   aria-label={`Compare ${activeRatio.a.group.symbol} vs ${activeRatio.b.group.symbol}`}
                   onClick={runRatioCompare}
-                  className="mx-2 flex cursor-pointer items-center gap-2 rounded-lg border border-border bg-primary/10 px-3 py-2 text-sm text-foreground"
+                  className="mx-2 flex cursor-pointer items-center gap-2 rounded-panel border border-outline bg-primary/10 px-3 py-2 text-sm text-foreground"
                 >
                   <span className="font-semibold">
                     Compare {activeRatio.a.group.symbol} vs {activeRatio.b.group.symbol}
@@ -675,7 +675,7 @@ export function SearchLauncher({
                     aria-label={event.title}
                     onClick={() => setActiveIndex(index)}
                     className={cn(
-                      "mx-2 flex cursor-pointer items-center gap-2 rounded-lg px-3 py-1.5 text-xs",
+                      "mx-2 flex cursor-pointer items-center gap-2 rounded-panel px-3 py-1.5 text-xs",
                       index === activeIndex ? "bg-secondary text-foreground" : "text-muted-foreground",
                     )}
                   >
@@ -699,7 +699,7 @@ export function SearchLauncher({
                     onMouseEnter={() => setActiveIndex(index)}
                     onClick={() => runCommand(command)}
                     className={cn(
-                      "mx-2 flex cursor-pointer items-center gap-2 rounded-lg px-3 py-1.5 text-xs",
+                      "mx-2 flex cursor-pointer items-center gap-2 rounded-panel px-3 py-1.5 text-xs",
                       index === activeIndex
                         ? "bg-secondary text-foreground"
                         : "text-muted-foreground hover:bg-secondary/60",
@@ -735,7 +735,7 @@ export function SearchLauncher({
                       onClick={() => setActiveIndex(index)}
                       onDoubleClick={() => chooseSymbol(chosenName(group), false)}
                       className={cn(
-                        "mx-2 grid cursor-pointer grid-cols-[20px_minmax(0,1fr)_48px_70px_58px] items-center gap-2 rounded-lg px-2 py-1.5 text-xs",
+                        "mx-2 grid cursor-pointer grid-cols-[20px_minmax(0,1fr)_48px_70px_58px] items-center gap-2 rounded-panel px-2 py-1.5 text-xs",
                         active ? "bg-secondary text-foreground" : "hover:bg-secondary/50",
                       )}
                     >
@@ -752,11 +752,11 @@ export function SearchLauncher({
                           toggleWatchlist(primary.name);
                         }}
                         className={cn(
-                          "rounded p-0.5 hover:bg-background",
+                          "rounded-control p-0.5 hover:bg-background",
                           starred ? "text-warning" : "text-muted-foreground/50 hover:text-warning",
                         )}
                       >
-                        <Star className="h-3.5 w-3.5" fill={starred ? "currentColor" : "none"} />
+                        <Star className="icon-sm" fill={starred ? "currentColor" : "none"} />
                       </button>
                       <div className="min-w-0">
                         <div className="truncate font-bold tracking-tight">{group.symbol}</div>
@@ -828,17 +828,17 @@ export function SearchLauncher({
                         }}
                         onDoubleClick={() => chooseSymbol(variant.name, false)}
                         className={cn(
-                          "grid w-full grid-cols-[minmax(0,1fr)_48px_62px_52px] items-center gap-1.5 rounded-lg border px-2 py-1.5 text-left text-[11px]",
+                          "grid w-full grid-cols-[minmax(0,1fr)_48px_62px_52px] items-center gap-1.5 rounded-panel border px-2 py-1.5 text-left text-[11px]",
                           active
-                            ? "border-primary/40 bg-primary/10"
-                            : "border-border hover:bg-secondary/60",
+                            ? "border-outline bg-primary/10"
+                            : "border-outline hover:bg-secondary/60",
                         )}
                       >
                         <span className="min-w-0">
                           <span className="block truncate font-semibold text-foreground">
                             {venueName(variant)}
                           </span>
-                          <span className="inline-flex rounded-full border border-border px-1.5 py-0.5 text-[9px] text-muted-foreground">
+                          <span className="inline-flex rounded-pill border border-outline px-1.5 py-0.5 text-[9px] text-muted-foreground">
                             {kindLabel(variant)}
                           </span>
                         </span>
@@ -866,7 +866,7 @@ export function SearchLauncher({
                         }),
                       )
                     }
-                    className="rounded-lg border border-border px-2.5 py-1 text-xs font-medium text-foreground hover:bg-secondary"
+                    className="rounded-panel border border-outline px-2.5 py-1 text-xs font-medium text-foreground hover:bg-secondary"
                   >
                     Compare
                   </button>
@@ -876,7 +876,7 @@ export function SearchLauncher({
                       const name = chosenName(highlightedGroup);
                       toggleWatchlist(name);
                     }}
-                    className="rounded-lg border border-border px-2.5 py-1 text-xs font-medium text-foreground hover:bg-secondary"
+                    className="rounded-panel border border-outline px-2.5 py-1 text-xs font-medium text-foreground hover:bg-secondary"
                   >
                     {watchlist.has(chosenName(highlightedGroup))
                       ? "Remove from watchlist"
@@ -903,7 +903,7 @@ export function SearchLauncher({
           </section>
         </div>
 
-        <footer className="flex shrink-0 items-center gap-4 border-t border-border px-4 py-2 text-[11px] text-muted-foreground">
+        <footer className="flex shrink-0 items-center gap-4 border-t border-outline px-4 py-2 text-[11px] text-muted-foreground">
           <span>↑↓ navigate</span>
           <span>Enter open</span>
           <span>Esc close</span>

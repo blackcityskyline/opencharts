@@ -148,7 +148,7 @@ function BootError({ error, onRetry }: { error: Error; onRetry: () => void }) {
       <button
         type="button"
         onClick={onRetry}
-        className="mt-1 rounded-md border border-border px-3 py-1 text-xs text-foreground hover:bg-secondary"
+        className="mt-1 rounded-control border border-outline px-3 py-1 text-xs text-foreground hover:bg-secondary"
       >
         Retry
       </button>

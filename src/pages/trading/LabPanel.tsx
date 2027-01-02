@@ -32,6 +32,8 @@ import { readTraderPrefs, writeTraderPrefs } from "../../hooks/useTraderPreferen
 import { uid } from "../../lib/uid.ts";
 import { focusLabTrade } from "./lab-trade-chart.ts";
 import { LAB_POSITION_REFRESH_EVENT } from "../../lib/lab-position-trade.ts";
+import { EmptyState } from "../../components/ui/empty-state.tsx";
+import { OPEN_CHART_SETTINGS } from "./settings-event.ts";
 
 const LAB_VIEW_PREF = "workspace_lab_account";
 
@@ -538,9 +540,20 @@ export function LabPanel({
   if (rows.length === 0) {
     return (
       <div className="flex h-full min-h-0 flex-col overflow-y-auto">
-        <p className="p-3 text-xs text-muted-foreground">
-          No lab accounts yet. Create a paper account to start one.
-        </p>
+        <EmptyState
+          className="h-auto py-6"
+          sentence="No lab accounts yet."
+          action={{
+            label: "New lab account",
+            onClick: () =>
+              window.dispatchEvent(
+                new CustomEvent(OPEN_CHART_SETTINGS, {
+                  detail: "accounts",
+                  cancelable: true,
+                }),
+              ),
+          }}
+        />
         <ExperimentsPanel baseUrl={baseUrl} />
       </div>
     );
@@ -553,14 +566,14 @@ export function LabPanel({
 
   return (
     <div className="flex h-full min-h-0 text-xs">
-      <ul aria-label="Lab accounts" className="w-64 shrink-0 overflow-y-auto border-r border-border/40">
+      <ul aria-label="Lab accounts" className="w-64 shrink-0 overflow-y-auto border-r border-outline">
         {active.map((row) => (
           <li key={row.account.id}>
             <button
               type="button"
               onClick={() => setSelected(row.account.id)}
               className={cn(
-                "flex w-full flex-col gap-0.5 border-b border-border/20 px-2 py-1.5 text-left hover:bg-accent/40",
+                "flex w-full flex-col gap-0.5 border-b border-outline px-2 py-1.5 text-left hover:bg-accent/40",
                 selected === row.account.id && "bg-accent/60",
               )}
             >
@@ -590,7 +603,7 @@ export function LabPanel({
           </li>
         ))}
         {history.length > 0 && (
-          <li className="border-y border-border/40 bg-muted/30 px-2 py-1 text-[10px] uppercase text-muted-foreground">
+          <li className="border-y border-outline bg-muted/30 px-2 py-1 text-[10px] uppercase text-muted-foreground">
             History
           </li>
         )}
@@ -600,7 +613,7 @@ export function LabPanel({
               type="button"
               onClick={() => setSelected(row.account.id)}
               className={cn(
-                "flex w-full flex-col gap-0.5 border-b border-border/20 px-2 py-1.5 text-left hover:bg-accent/40",
+                "flex w-full flex-col gap-0.5 border-b border-outline px-2 py-1.5 text-left hover:bg-accent/40",
                 selected === row.account.id && "bg-accent/60",
               )}
             >
@@ -624,7 +637,7 @@ export function LabPanel({
             aria-label="Lab account selector"
             value={selected ?? ""}
             onChange={(event) => setSelected(event.target.value)}
-            className="min-w-0 flex-1 rounded border border-border/60 bg-background px-1.5 py-0.5 text-[10px] text-foreground"
+            className="min-w-0 flex-1 rounded-control border border-outline bg-background px-1.5 py-0.5 text-[10px] text-foreground"
           >
             {rows.map((row) => (
               <option key={row.account.id} value={row.account.id}>
@@ -635,7 +648,7 @@ export function LabPanel({
           </select>
         </label>
         {compare.length > 0 && (
-          <section aria-label="Equity compare" className="mb-2 rounded-md border border-border/40 p-2">
+          <section aria-label="Equity compare" className="mb-2 rounded-control border border-outline p-2">
             <span className="text-[10px] text-muted-foreground">
               Compare · normalized to each account&apos;s starting equity
             </span>
@@ -682,7 +695,7 @@ export function LabPanel({
                   type="button"
                   disabled={busy}
                   onClick={() => setAction(action === "finish" ? null : "finish")}
-                  className="rounded border border-border/60 px-1.5 py-0.5 hover:bg-accent/40"
+                  className="rounded-control border border-outline px-1.5 py-0.5 hover:bg-accent/40"
                 >
                   Finish
                 </button>
@@ -691,28 +704,28 @@ export function LabPanel({
                 type="button"
                 disabled={busy}
                 onClick={() => setAction(action === "clone" ? null : "clone")}
-                className="rounded border border-border/60 px-1.5 py-0.5 hover:bg-accent/40"
+                className="rounded-control border border-outline px-1.5 py-0.5 hover:bg-accent/40"
               >
                 Clone
               </button>
               <button
                 type="button"
                 onClick={() => void download("obsidian")}
-                className="rounded border border-border/60 px-1.5 py-0.5 hover:bg-accent/40"
+                className="rounded-control border border-outline px-1.5 py-0.5 hover:bg-accent/40"
               >
                 Export markdown
               </button>
               <button
                 type="button"
                 onClick={() => void download("csv")}
-                className="rounded border border-border/60 px-1.5 py-0.5 hover:bg-accent/40"
+                className="rounded-control border border-outline px-1.5 py-0.5 hover:bg-accent/40"
               >
                 Export CSV
               </button>
             </div>
             <form
               aria-label="Lab order ticket"
-              className="mt-2 rounded-md border border-border/40 p-2"
+              className="mt-2 rounded-control border border-outline p-2"
               onSubmit={(event) => void placeLabOrder(event)}
             >
               <div className="flex flex-wrap items-end gap-1 text-[10px]">
@@ -723,7 +736,7 @@ export function LabPanel({
                     value={orderSide}
                     disabled={readOnly}
                     onChange={(event) => setOrderSide(event.target.value as "buy" | "sell")}
-                    className="rounded border border-border/60 bg-background px-1 py-0.5"
+                    className="rounded-control border border-outline bg-background px-1 py-0.5"
                   >
                     <option value="buy">Buy</option>
                     <option value="sell">Sell</option>
@@ -738,7 +751,7 @@ export function LabPanel({
                     onChange={(event) =>
                       setOrderKind(event.target.value as "market" | "limit" | "stop")
                     }
-                    className="rounded border border-border/60 bg-background px-1 py-0.5"
+                    className="rounded-control border border-outline bg-background px-1 py-0.5"
                   >
                     <option value="market">Market</option>
                     <option value="limit">Limit</option>
@@ -753,7 +766,7 @@ export function LabPanel({
                     disabled={readOnly}
                     onChange={(event) => setOrderLots(event.target.value)}
                     inputMode="decimal"
-                    className="w-16 rounded border border-border/60 bg-background px-1 py-0.5"
+                    className="w-16 rounded-control border border-outline bg-background px-1 py-0.5"
                   />
                 </label>
                 {orderKind !== "market" && (
@@ -765,7 +778,7 @@ export function LabPanel({
                       disabled={readOnly}
                       onChange={(event) => setOrderPrice(event.target.value)}
                       inputMode="decimal"
-                      className="w-20 rounded border border-border/60 bg-background px-1 py-0.5"
+                      className="w-20 rounded-control border border-outline bg-background px-1 py-0.5"
                     />
                   </label>
                 )}
@@ -777,7 +790,7 @@ export function LabPanel({
                     disabled={readOnly}
                     onChange={(event) => setOrderStop(event.target.value)}
                     inputMode="decimal"
-                    className="w-20 rounded border border-border/60 bg-background px-1 py-0.5"
+                    className="w-20 rounded-control border border-outline bg-background px-1 py-0.5"
                   />
                 </label>
                 <label className="flex flex-col gap-0.5">
@@ -788,13 +801,13 @@ export function LabPanel({
                     disabled={readOnly}
                     onChange={(event) => setOrderTake(event.target.value)}
                     inputMode="decimal"
-                    className="w-20 rounded border border-border/60 bg-background px-1 py-0.5"
+                    className="w-20 rounded-control border border-outline bg-background px-1 py-0.5"
                   />
                 </label>
                 <button
                   type="submit"
                   disabled={readOnly || busy}
-                  className="rounded border border-border/60 px-2 py-1 hover:bg-accent/40 disabled:opacity-50"
+                  className="rounded-control border border-outline px-2 py-1 hover:bg-accent/40 disabled:opacity-50"
                 >
                   Place lab order
                 </button>
@@ -812,14 +825,14 @@ export function LabPanel({
               )}
             </form>
             {detail.account.status !== "finished" && selected && (
-              <section aria-label="Lab replay" className="mt-2 rounded-md border border-border/40">
+              <section aria-label="Lab replay" className="mt-2 rounded-control border border-outline">
                 <ReplayTransport accountId={selected} />
               </section>
             )}
             {sessions.length > 0 && (
               <section
                 aria-label="Replay sessions"
-                className="mt-2 rounded-md border border-border/40 p-2 text-[10px]"
+                className="mt-2 rounded-control border border-outline p-2 text-[10px]"
               >
                 <h3 className="mb-1 text-[10px] uppercase text-muted-foreground">
                   Replay sessions
@@ -838,7 +851,7 @@ export function LabPanel({
                           type="button"
                           disabled={busy}
                           onClick={() => void endSession(replay.id)}
-                          className="ml-auto rounded border border-border/60 px-1.5 py-0.5 hover:bg-accent/40"
+                          className="ml-auto rounded-control border border-outline px-1.5 py-0.5 hover:bg-accent/40"
                         >
                           End session
                         </button>
@@ -848,7 +861,7 @@ export function LabPanel({
                         disabled={busy}
                         onClick={() => void discardSession(replay.id)}
                         className={cn(
-                          "rounded border border-border/60 px-1.5 py-0.5 text-red-500 hover:bg-destructive/10",
+                          "rounded-control border border-outline px-1.5 py-0.5 text-red-500 hover:bg-destructive/10",
                           replay.status !== "active" && "ml-auto",
                         )}
                       >
@@ -863,7 +876,7 @@ export function LabPanel({
               {detail.account.tags.map((tag) => (
                 <span
                   key={tag}
-                  className="flex items-center gap-1 rounded bg-secondary px-1.5 py-0.5"
+                  className="flex items-center gap-1 rounded-control bg-secondary px-1.5 py-0.5"
                 >
                   {tag}
                   <button
@@ -889,7 +902,7 @@ export function LabPanel({
                   }
                 }}
                 placeholder="add tag"
-                className="w-20 rounded border border-border/60 bg-background px-1 py-0.5"
+                className="w-20 rounded-control border border-outline bg-background px-1 py-0.5"
               />
             </div>
             <section aria-label="Account notes" className="mt-2 text-[10px]">
@@ -899,13 +912,13 @@ export function LabPanel({
                   value={newNote}
                   onChange={(event) => setNewNote(event.target.value)}
                   placeholder="write a dated note"
-                  className="min-w-0 flex-1 rounded border border-border/60 bg-background px-1.5 py-0.5"
+                  className="min-w-0 flex-1 rounded-control border border-outline bg-background px-1.5 py-0.5"
                 />
                 <button
                   type="button"
                   disabled={newNote.trim() === ""}
                   onClick={() => void addNote()}
-                  className="rounded border border-border/60 px-1.5 py-0.5 hover:bg-accent/40 disabled:opacity-50"
+                  className="rounded-control border border-outline px-1.5 py-0.5 hover:bg-accent/40 disabled:opacity-50"
                 >
                   Add note
                 </button>
@@ -913,7 +926,7 @@ export function LabPanel({
               {(detail.notes ?? []).length > 0 && (
                 <ul className="mt-1 space-y-1">
                   {(detail.notes ?? []).map((note) => (
-                    <li key={note.id} className="rounded border border-border/30 p-1">
+                    <li key={note.id} className="rounded-control border border-outline p-1">
                       <div className="flex items-center gap-1 text-muted-foreground">
                         <span className="tabular-nums">
                           {new Date(note.ts * 1000).toISOString().slice(0, 10)}
@@ -942,12 +955,12 @@ export function LabPanel({
                             aria-label="Edit account note"
                             value={editNoteBody}
                             onChange={(event) => setEditNoteBody(event.target.value)}
-                            className="min-w-0 flex-1 rounded border border-border/60 bg-background px-1.5 py-0.5"
+                            className="min-w-0 flex-1 rounded-control border border-outline bg-background px-1.5 py-0.5"
                           />
                           <button
                             type="button"
                             onClick={() => void saveNoteEdit(note)}
-                            className="rounded border border-border/60 px-1.5 py-0.5 hover:bg-accent/40"
+                            className="rounded-control border border-outline px-1.5 py-0.5 hover:bg-accent/40"
                           >
                             Save note
                           </button>
@@ -974,12 +987,12 @@ export function LabPanel({
                   value={note}
                   onChange={(event) => setNote(event.target.value)}
                   placeholder="what this round showed"
-                  className="min-w-40 flex-1 rounded border border-border/60 bg-background px-1.5 py-0.5"
+                  className="min-w-40 flex-1 rounded-control border border-outline bg-background px-1.5 py-0.5"
                 />
                 <button
                   type="submit"
                   disabled={busy || note.trim() === ""}
-                  className="rounded border border-border/60 px-1.5 py-0.5 hover:bg-accent/40"
+                  className="rounded-control border border-outline px-1.5 py-0.5 hover:bg-accent/40"
                 >
                   Finish
                 </button>
@@ -1006,7 +1019,7 @@ export function LabPanel({
                 <button
                   type="submit"
                   disabled={busy}
-                  className="rounded border border-border/60 px-1.5 py-0.5 hover:bg-accent/40"
+                  className="rounded-control border border-outline px-1.5 py-0.5 hover:bg-accent/40"
                 >
                   Clone
                 </button>
@@ -1239,7 +1252,7 @@ export function LabPanel({
                           {(tradeDetails[trade.id]?.tags ?? trade.tags ?? []).map((tag) => (
                             <span
                               key={tag.id}
-                              className="rounded bg-secondary px-1 text-[10px] text-secondary-foreground"
+                              className="rounded-control bg-secondary px-1 text-[10px] text-secondary-foreground"
                               style={tag.color ? { color: tag.color } : undefined}
                             >
                               {tag.name}

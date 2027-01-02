@@ -9,6 +9,8 @@
 import { TOKENS } from "../../styles/tokens.ts";
 import { useEffect, useMemo, useState } from "react";
 import { cn } from "../../lib/utils.ts";
+import { EmptyState } from "../../components/ui/empty-state.tsx";
+import { openOrderTicket } from "./settings-event.ts";
 import { ocdBaseUrl } from "../../ocd/alerts.ts";
 import {
   journalApi,
@@ -115,7 +117,7 @@ function Sparkline({ equity }: { equity: JournalStats["equity"] }) {
 function StatsStrip({ stats }: { stats: JournalStats | null }) {
   if (!stats) return null;
   return (
-    <div className="flex flex-wrap items-center gap-x-5 gap-y-1 border-b border-border px-3 py-1.5 text-[11px]">
+    <div className="flex flex-wrap items-center gap-x-5 gap-y-1 border-b border-outline px-3 py-1.5 text-[11px]">
       <span className="text-muted-foreground">
         Trades <span className="tabular-nums text-foreground">{stats.count}</span>
       </span>
@@ -154,7 +156,7 @@ function StatsStrip({ stats }: { stats: JournalStats | null }) {
 }
 
 const selectClass =
-  "rounded border border-border bg-transparent px-1.5 py-0.5 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary";
+  "rounded-control border border-outline bg-transparent px-1.5 py-0.5 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary";
 
 export function OcdJournalPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }) {
   const userId = useAuthStore((s) => s.user?.id);
@@ -302,7 +304,7 @@ export function OcdJournalPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-1.5">
+      <div className="flex flex-wrap items-center gap-2 border-b border-outline px-3 py-1.5">
         <select
           aria-label="Account"
           value={account}
@@ -327,7 +329,7 @@ export function OcdJournalPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }
           placeholder="Symbol"
           value={symbol}
           onChange={(event) => setSymbol(event.target.value)}
-          className="w-24 rounded border border-border bg-transparent px-1.5 py-0.5 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+          className="w-24 rounded-control border border-outline bg-transparent px-1.5 py-0.5 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
         />
         <select aria-label="Side filter" value={side} onChange={(event) => setSide(event.target.value)} className={selectClass}>
           <option value="">Side</option>
@@ -353,7 +355,7 @@ export function OcdJournalPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }
           placeholder="Setup"
           value={setup}
           onChange={(event) => setSetup(event.target.value)}
-          className="w-24 rounded border border-border bg-transparent px-1.5 py-0.5 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+          className="w-24 rounded-control border border-outline bg-transparent px-1.5 py-0.5 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
         />
         <select aria-label="Tag filter" value={tag} onChange={(event) => setTag(event.target.value)} className={selectClass}>
           <option value="">Tag</option>
@@ -390,21 +392,21 @@ export function OcdJournalPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }
           <button
             type="button"
             onClick={() => setImporting(true)}
-            className="rounded border border-border px-2 py-0.5 text-[11px] text-foreground hover:bg-secondary"
+            className="rounded-control border border-outline px-2 py-0.5 text-[11px] text-foreground hover:bg-secondary"
           >
             Import CSV
           </button>
           <button
             type="button"
             onClick={() => void download("obsidian")}
-            className="rounded border border-border px-2 py-0.5 text-[11px] text-foreground hover:bg-secondary"
+            className="rounded-control border border-outline px-2 py-0.5 text-[11px] text-foreground hover:bg-secondary"
           >
             Export Obsidian
           </button>
           <button
             type="button"
             onClick={() => void download("csv")}
-            className="rounded border border-border px-2 py-0.5 text-[11px] text-foreground hover:bg-secondary"
+            className="rounded-control border border-outline px-2 py-0.5 text-[11px] text-foreground hover:bg-secondary"
           >
             Export CSV
           </button>
@@ -426,7 +428,7 @@ export function OcdJournalPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }
       <StatsStrip stats={stats?.stats ?? null} />
 
       {stats?.groups && stats.groups.length > 0 && (
-        <div className="flex flex-wrap gap-3 border-b border-border px-3 py-1 text-[10px] text-muted-foreground">
+        <div className="flex flex-wrap gap-3 border-b border-outline px-3 py-1 text-[10px] text-muted-foreground">
           {stats.groups.map((group) => (
             <span key={group.key}>
               {group.key}: <span className="tabular-nums text-foreground">{group.stats.count}</span> ·{" "}
@@ -444,7 +446,10 @@ export function OcdJournalPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }
             {error}
           </p>
         ) : trades.length === 0 ? (
-          <p className="px-3 py-4 text-xs text-muted-foreground">No trades match these filters.</p>
+          <EmptyState
+            sentence="No trades match these filters."
+            action={{ label: "Open order ticket", onClick: openOrderTicket }}
+          />
         ) : (
           <table className="w-full text-[11px]">
             <thead className="sticky top-0 bg-card text-muted-foreground">
@@ -477,7 +482,7 @@ export function OcdJournalPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }
                       setOpenTrade(trade.id);
                     }
                   }}
-                  className="cursor-pointer border-t border-border/60 hover:bg-secondary/40 focus-visible:bg-secondary/60 focus-visible:outline-none"
+                  className="cursor-pointer border-t border-outline hover:bg-secondary/40 focus-visible:bg-secondary/60 focus-visible:outline-none"
                 >
                   <td className="py-0.5 pl-3 pr-2 tabular-nums">
                     {trade.entryTimeUnknown ? "?" : day(trade.openedAt)}
@@ -508,7 +513,7 @@ export function OcdJournalPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }
                       {trade.tags.map((entry) => (
                         <span
                           key={entry.id}
-                          className="rounded bg-secondary px-1 text-[10px] text-secondary-foreground"
+                          className="rounded-control bg-secondary px-1 text-[10px] text-secondary-foreground"
                           style={entry.color ? { color: entry.color } : undefined}
                         >
                           {entry.name}
@@ -526,7 +531,7 @@ export function OcdJournalPanel({ baseUrl = ocdBaseUrl() }: { baseUrl?: string }
           </table>
         )}
       </div>
-      <div className="border-t border-border px-3 py-1 text-[10px] text-muted-foreground">
+      <div className="border-t border-outline px-3 py-1 text-[10px] text-muted-foreground">
         {total} trade{total === 1 ? "" : "s"}
         {total > trades.length ? ` · showing ${trades.length}` : ""}
       </div>

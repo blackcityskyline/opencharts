@@ -46,7 +46,7 @@ export function OpenNetworkNotice({
   return (
     <div
       data-open-network-notice
-      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2 text-xs"
+      className="flex flex-wrap items-center justify-between gap-2 rounded-control border border-outline bg-amber-500/10 p-2 text-xs"
     >
       <p>{openNetworkMessage()}</p>
       <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
@@ -61,7 +61,7 @@ export function OpenNetworkNotice({
             role="dialog"
             aria-modal="true"
             aria-labelledby="open-network-sign-in-title"
-            className="w-full max-w-md space-y-3 rounded-lg border border-border bg-card p-4 text-sm shadow-2xl"
+            className="w-full max-w-md space-y-3 rounded-panel border border-outline bg-card p-4 text-sm shadow-2xl"
             onClick={(event) => event.stopPropagation()}
           >
             <div className="flex items-center justify-between">

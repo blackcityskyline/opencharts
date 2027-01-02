@@ -34,7 +34,7 @@ function MenuRow({
       title={title}
       className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-secondary disabled:opacity-40 disabled:hover:bg-transparent"
     >
-      <span className="flex h-3.5 w-3.5 items-center justify-center text-muted-foreground">
+      <span className="flex icon-sm items-center justify-center text-muted-foreground">
         {icon}
       </span>
       <span className="truncate">{label}</span>
@@ -99,32 +99,32 @@ export function ChartSnapshotMenu({ symbol, timeframe }: { symbol: string; timef
         aria-expanded={open}
         title="Chart snapshot"
         className={cn(
-          "rounded-md p-1.5 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary",
+          "rounded-control p-1.5 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary",
           open ? "bg-secondary text-foreground" : "text-muted-foreground hover:bg-secondary hover:text-foreground",
         )}
       >
-        <Camera className="h-4 w-4" />
+        <Camera className="icon-md" />
       </button>
 
       {open && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
           <div
-            className="fixed z-50 overflow-hidden rounded-lg border border-border bg-card/95 py-1 shadow-2xl backdrop-blur-xl"
+            className="fixed z-50 overflow-hidden rounded-panel border border-outline bg-card/95 py-1 shadow-2xl backdrop-blur-xl"
             style={{ top: anchor.top, left: anchor.left, width: MENU_WIDTH }}
           >
             <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
               Chart snapshot
             </div>
             <MenuRow
-              icon={<Download className="h-3.5 w-3.5" />}
+              icon={<Download className="icon-sm" />}
               label="Download image"
               disabled={!caps.download}
               title={caps.download ? "Save the chart as PNG" : "This browser cannot save files from the page"}
               onClick={() => run(() => downloadSnapshot(symbol, timeframe), "Chart downloaded", "Could not export the chart")}
             />
             <MenuRow
-              icon={<Copy className="h-3.5 w-3.5" />}
+              icon={<Copy className="icon-sm" />}
               label="Copy image"
               disabled={!caps.copyImage}
               title={
@@ -135,7 +135,7 @@ export function ChartSnapshotMenu({ symbol, timeframe }: { symbol: string; timef
               onClick={copy}
             />
             <MenuRow
-              icon={<Link2 className="h-3.5 w-3.5" />}
+              icon={<Link2 className="icon-sm" />}
               label="Copy link"
               disabled={!caps.copyLink}
               title={caps.copyLink ? "Copy a link to this page" : "Clipboard access is unavailable in this browser"}

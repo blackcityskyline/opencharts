@@ -110,8 +110,8 @@ export function JournalImportDialog({
       aria-label="Import journal CSV"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
     >
-      <div className="flex max-h-[92vh] w-[720px] max-w-full flex-col rounded border border-border bg-card shadow-2xl">
-        <div className="flex items-center justify-between border-b border-border px-3 py-2">
+      <div className="flex max-h-[92vh] w-[720px] max-w-full flex-col rounded-control border border-outline bg-card shadow-2xl">
+        <div className="flex items-center justify-between border-b border-outline px-3 py-2">
           <h2 className="text-sm font-semibold text-foreground">Import CSV</h2>
           <button
             type="button"
@@ -119,7 +119,7 @@ export function JournalImportDialog({
             aria-label="Close import"
             className="text-muted-foreground hover:text-foreground"
           >
-            <X className="h-4 w-4" />
+            <X className="icon-md" />
           </button>
         </div>
 
@@ -159,7 +159,7 @@ export function JournalImportDialog({
                           [field.key]: event.target.value || undefined,
                         }))
                       }
-                      className="rounded border border-border bg-transparent px-1 py-0.5 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
+                      className="rounded-control border border-outline bg-transparent px-1 py-0.5 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
                     >
                       <option value="">—</option>
                       {preview.headers.map((header) => (
@@ -172,7 +172,7 @@ export function JournalImportDialog({
                 ))}
               </div>
 
-              <div className="overflow-x-auto rounded border border-border">
+              <div className="overflow-x-auto rounded-control border border-outline">
                 <table className="w-full text-[10px]">
                   <thead className="bg-secondary/40 text-muted-foreground">
                     <tr className="text-left">
@@ -185,7 +185,7 @@ export function JournalImportDialog({
                   </thead>
                   <tbody>
                     {preview.rows.map((row, index) => (
-                      <tr key={index} className="border-t border-border/60">
+                      <tr key={index} className="border-t border-outline">
                         {preview.headers.map((header, column) => (
                           <td key={header} className="px-2 py-0.5 tabular-nums">
                             {row[column] ?? ""}
@@ -201,7 +201,7 @@ export function JournalImportDialog({
                 type="button"
                 onClick={() => void run()}
                 disabled={busy}
-                className="rounded bg-primary px-3 py-1 text-[11px] font-medium text-primary-foreground disabled:opacity-50"
+                className="rounded-control bg-primary px-3 py-1 text-[11px] font-medium text-primary-foreground disabled:opacity-50"
               >
                 Import
               </button>

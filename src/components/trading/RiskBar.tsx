@@ -164,7 +164,7 @@ export function RiskBar({
     return (
       <button
         type="button"
-        className="pointer-events-auto rounded border border-border bg-card px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground"
+        className="pointer-events-auto rounded-control border border-outline bg-card px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground"
         onClick={() => writeTradingPrefs({ collapsed: false })}
       >
         Trade
@@ -201,7 +201,7 @@ export function RiskBar({
       role="toolbar"
       aria-label="Risk"
       data-symbol={symbol}
-      className="pointer-events-auto flex items-center gap-2 rounded border border-border bg-card/95 px-2 py-1 text-[11px] text-foreground shadow"
+      className="pointer-events-auto flex items-center gap-2 rounded-control border border-outline bg-card/95 px-2 py-1 text-[11px] text-foreground shadow"
     >
       <span className="text-muted-foreground">Risk</span>
       <select
@@ -281,7 +281,7 @@ export function RiskBar({
 
       <button
         type="button"
-        className="rounded border border-border px-2 py-0.5 hover:border-primary"
+        className="rounded-control border border-outline px-2 py-0.5 hover:border-outline"
         onClick={() => dispatch({ type: "arm", kind: "market" })}
       >
         Market{marketKey && (
@@ -292,7 +292,7 @@ export function RiskBar({
       </button>
       <button
         type="button"
-        className="rounded border border-border px-2 py-0.5 hover:border-primary"
+        className="rounded-control border border-outline px-2 py-0.5 hover:border-outline"
         onClick={() => dispatch({ type: "arm", kind: "limit" })}
       >
         Limit{limitKey && (

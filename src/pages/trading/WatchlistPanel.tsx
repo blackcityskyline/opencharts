@@ -85,7 +85,7 @@ function GenericWatchlistPanel({
 
   return (
     <div className="flex flex-col h-full">
-      <div className="px-3 py-2 border-b border-border/60 bg-card">
+      <div className="px-3 py-2 border-b border-outline bg-card">
         <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
           Watchlist
         </h3>
@@ -97,13 +97,13 @@ function GenericWatchlistPanel({
         />
       </div>
       <ScrollHint
-        wrapperClassName="border-b border-border text-[10px]"
+        wrapperClassName="border-b border-outline text-[10px]"
         className="flex gap-1 px-2 py-1"
       >
         <button
           onClick={() => setSelectedCat(null)}
           className={cn(
-            "px-2 py-0.5 rounded whitespace-nowrap",
+            "px-2 py-0.5 rounded-control whitespace-nowrap",
             !selectedCat ? "bg-primary text-primary-foreground" : "hover:bg-secondary",
           )}
         >
@@ -112,7 +112,7 @@ function GenericWatchlistPanel({
         <button
           onClick={() => setSelectedCat("★")}
           className={cn(
-            "px-2 py-0.5 rounded whitespace-nowrap flex items-center gap-0.5",
+            "px-2 py-0.5 rounded-control whitespace-nowrap flex items-center gap-0.5",
             selectedCat === "★"
               ? "bg-primary text-primary-foreground"
               : "hover:bg-secondary text-yellow-400",
@@ -126,7 +126,7 @@ function GenericWatchlistPanel({
             key={c}
             onClick={() => setSelectedCat(c)}
             className={cn(
-              "px-2 py-0.5 rounded whitespace-nowrap",
+              "px-2 py-0.5 rounded-control whitespace-nowrap",
               selectedCat === c ? "bg-primary text-primary-foreground" : "hover:bg-secondary",
             )}
           >
@@ -208,7 +208,7 @@ function GenericWatchlistPanel({
             <div
               key={s.id || s.name}
               className={cn(
-                "w-full flex items-center justify-between px-3 py-1.5 text-xs hover:bg-secondary border-b border-border/30 group",
+                "w-full flex items-center justify-between px-3 py-1.5 text-xs hover:bg-secondary border-b border-outline group",
                 s.name === selectedSymbol && "bg-secondary",
               )}
             >
@@ -223,7 +223,7 @@ function GenericWatchlistPanel({
                   isFav ? "text-yellow-400" : "text-muted-foreground/20 hover:text-yellow-400/60",
                 )}
               >
-                <Star className="h-3 w-3" fill={isFav ? "currentColor" : "none"} />
+                <Star className="icon-xs" fill={isFav ? "currentColor" : "none"} />
               </button>
               {/* Removing is a hover/focus affordance; the star stays the toggle. */}
               {isFav && (
@@ -233,9 +233,9 @@ function GenericWatchlistPanel({
                     toggleFavorite(s.name);
                   }}
                   aria-label={`Remove ${s.name} from watchlist`}
-                  className="shrink-0 mr-1 rounded p-0.5 text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/20 hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100"
+                  className="shrink-0 mr-1 rounded-control p-0.5 text-muted-foreground opacity-0 transition-opacity hover:bg-destructive/20 hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100"
                 >
-                  <X className="h-3 w-3" />
+                  <X className="icon-xs" />
                 </button>
               )}
               <button onClick={() => onSelect(s.name)} className="text-left flex-1 min-w-0">
@@ -252,13 +252,13 @@ function GenericWatchlistPanel({
                     <div className="hidden group-hover:flex flex-col gap-0.5 ml-1">
                       <button
                         onClick={() => handleQuickTrade("BUY")}
-                        className="px-1 py-0.5 text-[8px] rounded bg-buy/20 text-buy hover:bg-buy/30 font-semibold"
+                        className="px-1 py-0.5 text-[8px] rounded-control bg-buy/20 text-buy hover:bg-buy/30 font-semibold"
                       >
                         B
                       </button>
                       <button
                         onClick={() => handleQuickTrade("SELL")}
-                        className="px-1 py-0.5 text-[8px] rounded bg-sell/20 text-sell hover:bg-sell/30 font-semibold"
+                        className="px-1 py-0.5 text-[8px] rounded-control bg-sell/20 text-sell hover:bg-sell/30 font-semibold"
                       >
                         S
                       </button>

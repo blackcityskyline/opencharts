@@ -10,6 +10,7 @@ import { toast } from "../services/toast.ts";
 import { useTerminal } from "../terminal/use-terminal.ts";
 import { BottomPanel } from "./trading/BottomPanel.tsx";
 import { OPEN_CHART_SETTINGS } from "./trading/ChartPanel.tsx";
+import { OPEN_ORDER_PANEL } from "./trading/settings-event.ts";
 import { ChartGrid } from "./trading/ChartGrid.tsx";
 import { ChartToolbar, type ChartToolbarProps } from "./trading/ChartToolbar.tsx";
 import { clampPanelSize, PanelResizeHandle } from "./trading/PanelResizeHandle.tsx";
@@ -375,6 +376,15 @@ export function TradingPage() {
     // A preview staged in one workspace must never confirm in another.
     cancelSend();
   }, [mode]);
+  useEffect(() => {
+    const open = () => {
+      setRightPanel("order");
+      setShowRightPanel(true);
+      setZen(false);
+    };
+    window.addEventListener(OPEN_ORDER_PANEL, open);
+    return () => window.removeEventListener(OPEN_ORDER_PANEL, open);
+  }, []);
   const [labAccountId, setLabAccountId] = useState<string | null>(
     () => readTraderPrefs(viewerId).workspace_lab_account || null,
   );
@@ -915,7 +925,7 @@ export function TradingPage() {
                     onCloseIndicatorSettings={() => setIndicatorSettingsUid(null)}
                   />
                 </div>
-                <div className="min-h-0 w-[520px] max-w-[55%] shrink-0 overflow-hidden border-l border-border/40">
+                <div className="min-h-0 w-[520px] max-w-[55%] shrink-0 overflow-hidden border-l border-outline">
                   <Suspense fallback={<PanelSkeleton />}>
                     <LabPanel
                       key={viewerId ?? "anon"}
@@ -1001,9 +1011,9 @@ export function TradingPage() {
           type="button"
           aria-label="Watchlist"
           onClick={() => setWatchlistOpen(true)}
-          className="flex w-10 shrink-0 items-center justify-center border-l border-border text-muted-foreground hover:text-foreground"
+          className="flex w-10 shrink-0 items-center justify-center border-l border-outline text-muted-foreground hover:text-foreground"
         >
-          <ListTree className="h-4 w-4" aria-hidden />
+          <ListTree className="icon-md" aria-hidden />
         </button>
       </div>
 
@@ -1133,7 +1143,7 @@ export function TradingPage() {
           <div
             data-testid="right-panel"
             style={{ width: orderPanelWidth }}
-            className="relative hidden w-full shrink-0 flex-col overflow-hidden border-t border-border/40 bg-card md:flex md:max-h-none md:border-l md:border-t-0"
+            className="relative hidden w-full shrink-0 flex-col overflow-hidden border-t border-outline bg-card md:flex md:max-h-none md:border-l md:border-t-0"
           >
             <PanelResizeHandle
               axis="x"
@@ -1263,17 +1273,17 @@ export function TradingPage() {
         {!mobilePanelOpen && (
           <button
             onClick={() => setMobilePanelOpen(true)}
-            className="fixed bottom-20 right-4 z-40 bg-primary text-primary-foreground rounded-full w-14 h-14 flex items-center justify-center shadow-lg active:scale-95 transition-transform"
+            className="fixed bottom-20 right-4 z-40 bg-primary text-primary-foreground rounded-pill w-14 h-14 flex items-center justify-center shadow-lg active:scale-95 transition-transform"
           >
             <span className="text-2xl font-bold">$</span>
           </button>
         )}
         {mobilePanelOpen && (
-          <div className="fixed inset-x-0 bottom-0 z-50 max-h-[70vh] overflow-y-auto bg-card border-t border-border rounded-t-2xl shadow-2xl safe-area-bottom">
+          <div className="fixed inset-x-0 bottom-0 z-50 max-h-[70vh] overflow-y-auto bg-card border-t border-outline rounded-t-panel shadow-2xl safe-area-bottom">
             <div className="flex justify-center py-1">
               <button
                 onClick={() => setMobilePanelOpen(false)}
-                className="w-10 h-1.5 rounded-full bg-muted-foreground/30"
+                className="w-10 h-1.5 rounded-pill bg-muted-foreground/30"
               />
             </div>
             <Suspense fallback={<PanelSkeleton />}>
@@ -1324,15 +1334,15 @@ export function TradingPage() {
           className="md:hidden fixed inset-0 z-[60] flex flex-col bg-card"
           data-testid="watchlist-drawer"
         >
-          <div className="flex items-center justify-between border-b border-border px-3 py-2">
+          <div className="flex items-center justify-between border-b border-outline px-3 py-2">
             <span className="text-sm font-semibold">Watchlist</span>
             <button
               type="button"
               aria-label="Close watchlist"
               onClick={() => setWatchlistOpen(false)}
-              className="flex h-8 w-8 items-center justify-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground"
+              className="flex h-8 w-8 items-center justify-center rounded-control text-muted-foreground hover:bg-secondary hover:text-foreground"
             >
-              <X className="h-4 w-4" aria-hidden />
+              <X className="icon-md" aria-hidden />
             </button>
           </div>
           <div className="min-h-0 flex-1">

@@ -304,20 +304,20 @@ export function TradeHotkeys({
       role="alertdialog"
       aria-label="Confirm the trade"
       data-testid="trade-confirm"
-      className="pointer-events-auto fixed bottom-16 left-1/2 z-[70] -translate-x-1/2 rounded border border-destructive/60 bg-card px-3 py-2 text-xs shadow-xl"
+      className="pointer-events-auto fixed bottom-16 left-1/2 z-[70] -translate-x-1/2 rounded-control border border-outline bg-card px-3 py-2 text-xs shadow-xl"
     >
       <span className="font-medium">{pending.label}</span>
       <span className="ml-2 text-muted-foreground">Enter to confirm</span>
       <button
         type="button"
-        className="ml-2 rounded border border-border px-1.5 py-0.5 text-foreground hover:bg-secondary"
+        className="ml-2 rounded-control border border-outline px-1.5 py-0.5 text-foreground hover:bg-secondary"
         onClick={() => void confirmTrade()}
       >
         Confirm
       </button>
       <button
         type="button"
-        className="ml-1 rounded border border-border px-1.5 py-0.5 text-muted-foreground hover:text-foreground"
+        className="ml-1 rounded-control border border-outline px-1.5 py-0.5 text-muted-foreground hover:text-foreground"
         onClick={cancelTradeConfirm}
       >
         Cancel

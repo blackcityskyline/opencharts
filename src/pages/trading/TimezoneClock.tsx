@@ -62,11 +62,11 @@ export function TimezoneClock({ zoneId, onZoneChange }: TimezoneClockProps) {
         title={label}
         aria-expanded={open}
         className={cn(
-          "flex items-center gap-1 rounded border border-border/50 bg-card/80 px-1.5 py-0.5 font-mono tabular-nums text-muted-foreground backdrop-blur-sm hover:text-foreground",
-          open && "border-primary/60 text-foreground",
+          "flex items-center gap-1 rounded-control border border-outline bg-card/80 px-1.5 py-0.5 font-mono tabular-nums text-muted-foreground backdrop-blur-sm hover:text-foreground",
+          open && "border-outline text-foreground",
         )}
       >
-        <Clock className="h-3 w-3 shrink-0" />
+        <Clock className="icon-xs shrink-0" />
         <span data-clock-time>{clockTime(now, timeZone)}</span>
       </button>
 
@@ -76,7 +76,7 @@ export function TimezoneClock({ zoneId, onZoneChange }: TimezoneClockProps) {
           <div
             role="dialog"
             aria-label="Timezone"
-            className="absolute bottom-full right-0 z-40 mb-1 w-64 rounded border border-border bg-card p-1 shadow-xl"
+            className="absolute bottom-full right-0 z-40 mb-1 w-64 rounded-control border border-outline bg-card p-1 shadow-xl"
           >
             {(
               [
@@ -90,7 +90,7 @@ export function TimezoneClock({ zoneId, onZoneChange }: TimezoneClockProps) {
                 type="button"
                 onClick={() => choose(id)}
                 className={cn(
-                  "flex w-full items-center justify-between rounded px-2 py-1 text-left hover:bg-secondary",
+                  "flex w-full items-center justify-between rounded-control px-2 py-1 text-left hover:bg-secondary",
                   pin(id) && "text-primary",
                 )}
               >
@@ -100,14 +100,14 @@ export function TimezoneClock({ zoneId, onZoneChange }: TimezoneClockProps) {
                 </span>
               </button>
             ))}
-            <div className="my-1 border-t border-border/60" />
+            <div className="my-1 border-t border-outline" />
             <input
               autoFocus
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder="Search timezone…"
               aria-label="Search timezone"
-              className="mb-1 w-full rounded border border-border bg-secondary px-2 py-1 text-[11px] text-foreground placeholder:text-muted-foreground/60"
+              className="mb-1 w-full rounded-control border border-outline bg-secondary px-2 py-1 text-[11px] text-foreground placeholder:text-muted-foreground/60"
             />
             <div className="max-h-52 overflow-y-auto">
               {searchTimeZones(query, now).map((zone) => (
@@ -116,7 +116,7 @@ export function TimezoneClock({ zoneId, onZoneChange }: TimezoneClockProps) {
                   type="button"
                   onClick={() => choose(zone)}
                   className={cn(
-                    "flex w-full items-center justify-between rounded px-2 py-1 text-left hover:bg-secondary",
+                    "flex w-full items-center justify-between rounded-control px-2 py-1 text-left hover:bg-secondary",
                     resolveZone(zoneId) === zone && "text-primary",
                   )}
                 >

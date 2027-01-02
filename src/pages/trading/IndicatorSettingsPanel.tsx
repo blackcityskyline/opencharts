@@ -129,7 +129,7 @@ export function IndicatorSettingsPanel({
               value={hex(value)}
               onChange={(event) => set(event.target.value)}
               aria-label={spec.label}
-              className="h-5 w-7 cursor-pointer rounded border border-border bg-secondary p-0"
+              className="h-5 w-7 cursor-pointer rounded-control border border-outline bg-secondary p-0"
             />
           </span>
         </label>
@@ -163,7 +163,7 @@ export function IndicatorSettingsPanel({
             value={Number(value)}
             onChange={(event) => set(Number(event.target.value))}
             aria-label={spec.label}
-            className="rounded border border-border bg-secondary px-1 py-0.5 text-[11px] text-foreground"
+            className="rounded-control border border-outline bg-secondary px-1 py-0.5 text-[11px] text-foreground"
           >
             {WIDTHS.map((width) => (
               <option key={width} value={width}>
@@ -184,7 +184,7 @@ export function IndicatorSettingsPanel({
           value={String(value)}
           onChange={(event) => set(event.target.value)}
           aria-label={spec.label}
-          className="rounded border border-border bg-secondary px-1 py-0.5 text-[11px] text-foreground"
+          className="rounded-control border border-outline bg-secondary px-1 py-0.5 text-[11px] text-foreground"
         >
           {LINE_STYLES.map((lineStyle) => (
             <option key={lineStyle} value={lineStyle}>
@@ -206,7 +206,7 @@ export function IndicatorSettingsPanel({
       onUpdate({ objects });
     };
     return (
-      <div className="space-y-1 border-t border-border pt-1.5">
+      <div className="space-y-1 border-t border-outline pt-1.5">
         <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
           Objects
         </p>
@@ -225,7 +225,7 @@ export function IndicatorSettingsPanel({
                 onChange={(event) =>
                   setOverride(object.id, { ...override, color: event.target.value })
                 }
-                className="h-5 w-7 cursor-pointer rounded border border-border bg-secondary p-0"
+                className="h-5 w-7 cursor-pointer rounded-control border border-outline bg-secondary p-0"
               />
               <input
                 type="checkbox"
@@ -246,7 +246,7 @@ export function IndicatorSettingsPanel({
   return (
     <div
       data-indicator-settings
-      className="pointer-events-auto absolute right-3 top-3 z-50 w-72 rounded-lg border border-border bg-card p-3 shadow-2xl"
+      className="pointer-events-auto absolute right-3 top-3 z-50 w-72 rounded-panel border border-outline bg-card p-3 shadow-2xl"
     >
       <div className="mb-2 flex items-center justify-between gap-2">
         <h3 className="text-xs font-semibold text-foreground">{config.label}</h3>
@@ -256,7 +256,7 @@ export function IndicatorSettingsPanel({
           aria-label="Close indicator settings"
           className="text-muted-foreground hover:text-foreground"
         >
-          <X className="h-4 w-4" />
+          <X className="icon-md" />
         </button>
       </div>
 
@@ -267,7 +267,7 @@ export function IndicatorSettingsPanel({
             <select
               value={instance.pane ?? config.pane}
               onChange={(event) => onUpdate({ pane: event.target.value as "above" | "below" })}
-              className="rounded border border-border bg-secondary px-1 py-0.5 text-[11px] text-foreground"
+              className="rounded-control border border-outline bg-secondary px-1 py-0.5 text-[11px] text-foreground"
             >
               <option value="above">Above chart</option>
               <option value="below">Below chart</option>
@@ -284,7 +284,7 @@ export function IndicatorSettingsPanel({
           Visible
         </label>
 
-        <div className="flex gap-1 border-b border-border pb-1">
+        <div className="flex gap-1 border-b border-outline pb-1">
           {(["inputs", "style"] as const).map((name) => (
             <button
               key={name}
@@ -294,8 +294,8 @@ export function IndicatorSettingsPanel({
               aria-pressed={active === name}
               className={
                 active === name
-                  ? "rounded px-2 py-0.5 text-[11px] font-medium text-foreground"
-                  : "rounded px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground disabled:opacity-40"
+                  ? "rounded-control px-2 py-0.5 text-[11px] font-medium text-foreground"
+                  : "rounded-control px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground disabled:opacity-40"
               }
             >
               {name === "inputs" ? "Inputs" : "Style"}
@@ -306,7 +306,7 @@ export function IndicatorSettingsPanel({
         {active === "inputs" ? (
           <>
             {renderParams()}
-            <div className="space-y-1 border-t border-border pt-1.5" data-indicator-presets>
+            <div className="space-y-1 border-t border-outline pt-1.5" data-indicator-presets>
               <p className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
                 Presets
               </p>
@@ -320,7 +320,7 @@ export function IndicatorSettingsPanel({
                         params: applyPresetParams(instance.type, instance.params, preset.params),
                       })
                     }
-                    className="min-w-0 flex-1 truncate rounded border border-border px-1.5 py-0.5 text-left hover:bg-secondary"
+                    className="min-w-0 flex-1 truncate rounded-control border border-outline px-1.5 py-0.5 text-left hover:bg-secondary"
                   >
                     {preset.name}
                   </button>
@@ -336,7 +336,7 @@ export function IndicatorSettingsPanel({
                     type="button"
                     aria-label={`Delete preset ${preset.name}`}
                     onClick={() => removeIndicatorPreset(preset.id)}
-                    className="rounded px-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
+                    className="rounded-control px-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
                   >
                     ×
                   </button>
@@ -348,7 +348,7 @@ export function IndicatorSettingsPanel({
                   value={presetName}
                   onChange={(event) => setPresetName(event.target.value)}
                   placeholder="Preset name"
-                  className="min-w-0 flex-1 rounded border border-border bg-secondary px-1 py-0.5 text-[11px] text-foreground"
+                  className="min-w-0 flex-1 rounded-control border border-outline bg-secondary px-1 py-0.5 text-[11px] text-foreground"
                 />
                 <button
                   type="button"
@@ -357,7 +357,7 @@ export function IndicatorSettingsPanel({
                     saveIndicatorPreset(presetName.trim(), instance.type, instance.params);
                     setPresetName("");
                   }}
-                  className="rounded border border-border px-1.5 py-0.5 text-[11px] hover:bg-secondary disabled:opacity-40"
+                  className="rounded-control border border-outline px-1.5 py-0.5 text-[11px] hover:bg-secondary disabled:opacity-40"
                 >
                   Save preset
                 </button>

@@ -201,7 +201,7 @@ function MenuItem({
         disabled ? "cursor-default text-muted-foreground/50" : "text-foreground",
       )}
     >
-      <span className="flex h-3.5 w-3.5 items-center justify-center opacity-70">
+      <span className="flex icon-sm items-center justify-center opacity-70">
         {icon ?? (checked ? "✓" : null)}
       </span>
       <span className="flex-1 truncate">{label}</span>
@@ -216,11 +216,11 @@ function SubMenu({ label, icon, children }: { label: string; icon?: ReactNode; c
         type="button"
         className="flex w-full items-center gap-2 px-2 py-1 text-left text-[11px] text-foreground hover:bg-secondary"
       >
-        <span className="flex h-3.5 w-3.5 items-center justify-center opacity-70">{icon}</span>
+        <span className="flex icon-sm items-center justify-center opacity-70">{icon}</span>
         <span className="flex-1 truncate">{label}</span>
-        <ChevronRight className="h-3 w-3 opacity-60" />
+        <ChevronRight className="icon-xs opacity-60" />
       </button>
-      <div className="invisible absolute left-full top-0 z-50 min-w-48 rounded border border-border bg-card py-1 shadow-xl group-focus-within/sub:visible group-hover/sub:visible">
+      <div className="invisible absolute left-full top-0 z-50 min-w-48 rounded-control border border-outline bg-card py-1 shadow-xl group-focus-within/sub:visible group-hover/sub:visible">
         {children}
       </div>
     </div>
@@ -485,7 +485,7 @@ export function SourceDialog({
           <button
             type="button"
             onClick={run}
-            className="rounded border border-border px-2 py-1 text-[11px]"
+            className="rounded-control border border-outline px-2 py-1 text-[11px]"
           >
             Run
           </button>
@@ -493,7 +493,7 @@ export function SourceDialog({
             <button
               type="button"
               onClick={runReplay}
-              className="rounded border border-border px-2 py-1 text-[11px]"
+              className="rounded-control border border-outline px-2 py-1 text-[11px]"
             >
               Run replay
             </button>
@@ -501,28 +501,28 @@ export function SourceDialog({
           <button
             type="button"
             onClick={save}
-            className="rounded border border-border px-2 py-1 text-[11px]"
+            className="rounded-control border border-outline px-2 py-1 text-[11px]"
           >
             Save
           </button>
           <button
             type="button"
             onClick={apply}
-            className="rounded bg-primary px-2 py-1 text-[11px] font-medium text-primary-foreground"
+            className="rounded-control bg-primary px-2 py-1 text-[11px] font-medium text-primary-foreground"
           >
             Apply
           </button>
           <button
             type="button"
             onClick={reset}
-            className="rounded border border-border px-2 py-1 text-[11px]"
+            className="rounded-control border border-outline px-2 py-1 text-[11px]"
           >
             Reset
           </button>
           <button
             type="button"
             onClick={() => navigator.clipboard.writeText(textRef.current)}
-            className="rounded border border-border px-2 py-1 text-[11px]"
+            className="rounded-control border border-outline px-2 py-1 text-[11px]"
           >
             Copy
           </button>
@@ -530,11 +530,11 @@ export function SourceDialog({
             type="button"
             data-export-script
             onClick={exportCurrent}
-            className="rounded border border-border px-2 py-1 text-[11px]"
+            className="rounded-control border border-outline px-2 py-1 text-[11px]"
           >
             Export
           </button>
-          <label className="cursor-pointer rounded border border-border px-2 py-1 text-[11px]">
+          <label className="cursor-pointer rounded-control border border-outline px-2 py-1 text-[11px]">
             Import
             <input
               type="file"
@@ -553,7 +553,7 @@ export function SourceDialog({
             value={message}
             onChange={(event) => setMessage(event.target.value)}
             placeholder="Version message"
-            className="w-40 rounded border border-border bg-secondary px-1.5 py-1 text-[11px] text-foreground"
+            className="w-40 rounded-control border border-outline bg-secondary px-1.5 py-1 text-[11px] text-foreground"
           />
           <span className="text-[11px] text-muted-foreground">
             {saved ? "Saved." : "Tab inserts spaces, Ctrl/Cmd+S saves, Esc closes."}
@@ -563,7 +563,7 @@ export function SourceDialog({
         {importError && (
           <p
             data-script-import-error
-            className="rounded border border-red-500/40 bg-red-500/10 px-2 py-1 text-[11px] text-red-300"
+            className="rounded-control border border-outline bg-red-500/10 px-2 py-1 text-[11px] text-red-300"
           >
             {importError}
           </p>
@@ -571,7 +571,7 @@ export function SourceDialog({
         {importPreview && (
           <section
             data-script-import-preview
-            className="shrink-0 rounded border border-border bg-background p-2"
+            className="shrink-0 rounded-control border border-outline bg-background p-2"
           >
             <div className="flex items-center gap-2">
               <span className="text-[11px] font-medium text-foreground">
@@ -580,7 +580,7 @@ export function SourceDialog({
               <button
                 type="button"
                 onClick={confirmImport}
-                className="rounded bg-primary px-2 py-1 text-[11px] font-medium text-primary-foreground"
+                className="rounded-control bg-primary px-2 py-1 text-[11px] font-medium text-primary-foreground"
               >
                 Save imported draft
               </button>
@@ -590,7 +590,7 @@ export function SourceDialog({
                   setImportPreview(null);
                   setImportError(null);
                 }}
-                className="rounded border border-border px-2 py-1 text-[11px]"
+                className="rounded-control border border-outline px-2 py-1 text-[11px]"
               >
                 Cancel
               </button>
@@ -608,7 +608,7 @@ export function SourceDialog({
           <div className="flex min-h-0 flex-1 flex-col gap-1">
             <div
               data-source-editor
-              className="flex min-h-0 flex-1 overflow-hidden rounded border border-border bg-background"
+              className="flex min-h-0 flex-1 overflow-hidden rounded-control border border-outline bg-background"
             >
               <Suspense
                 fallback={
@@ -638,7 +638,7 @@ export function SourceDialog({
             {error && error.line === undefined && (
               <p
                 data-source-error
-                className="whitespace-pre-wrap rounded border border-red-500/40 bg-red-500/10 px-2 py-1 font-mono text-[11px] text-red-300"
+                className="whitespace-pre-wrap rounded-control border border-outline bg-red-500/10 px-2 py-1 font-mono text-[11px] text-red-300"
               >
                 {`${error.message}${error.bar === undefined ? "" : ` (bar ${error.bar})`}`}
               </p>
@@ -652,7 +652,7 @@ export function SourceDialog({
               <section
                 data-source-output
                 aria-label="Script output"
-                className="max-h-28 shrink-0 overflow-auto rounded border border-border bg-background px-2 py-1 font-mono text-[11px] text-muted-foreground"
+                className="max-h-28 shrink-0 overflow-auto rounded-control border border-outline bg-background px-2 py-1 font-mono text-[11px] text-muted-foreground"
               >
                 {runOutput.length === 0 ? (
                   <p>No console output.</p>
@@ -663,8 +663,8 @@ export function SourceDialog({
             )}
           </div>
 
-          <aside className="flex w-60 shrink-0 flex-col overflow-hidden rounded border border-border">
-            <div className="border-b border-border px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+          <aside className="flex w-60 shrink-0 flex-col overflow-hidden rounded-control border border-outline">
+            <div className="border-b border-outline px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
               Versions
             </div>
             <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto p-1">
@@ -677,7 +677,7 @@ export function SourceDialog({
                 <div
                   key={version.number}
                   data-script-version={version.number}
-                  className="rounded px-1.5 py-1 text-[11px] text-muted-foreground hover:bg-secondary"
+                  className="rounded-control px-1.5 py-1 text-[11px] text-muted-foreground hover:bg-secondary"
                 >
                   <div className="flex items-center gap-1">
                     <button
@@ -692,7 +692,7 @@ export function SourceDialog({
                     {appliedVersion === version.number && (
                       <span
                         data-applied-version={version.number}
-                        className="rounded bg-emerald-500/15 px-1 text-[9px] font-medium uppercase text-emerald-400"
+                        className="rounded-control bg-emerald-500/15 px-1 text-[9px] font-medium uppercase text-emerald-400"
                       >
                         applied
                       </span>
@@ -713,7 +713,7 @@ export function SourceDialog({
                     value={version.label ?? ""}
                     onChange={(event) => tag(version.number, event.target.value)}
                     placeholder="tag"
-                    className="mt-0.5 w-full rounded border border-border/60 bg-transparent px-1 py-0.5 text-[10px] text-foreground"
+                    className="mt-0.5 w-full rounded-control border border-outline bg-transparent px-1 py-0.5 text-[10px] text-foreground"
                   />
                 </div>
               ))}
@@ -724,15 +724,15 @@ export function SourceDialog({
         {versions.length > 0 && (
           <section
             data-script-diff
-            className="flex max-h-48 min-h-0 shrink-0 flex-col overflow-hidden rounded border border-border"
+            className="flex max-h-48 min-h-0 shrink-0 flex-col overflow-hidden rounded-control border border-outline"
           >
-            <div className="flex items-center gap-2 border-b border-border px-2 py-1 text-[10px] text-muted-foreground">
+            <div className="flex items-center gap-2 border-b border-outline px-2 py-1 text-[10px] text-muted-foreground">
               <span className="font-semibold uppercase tracking-wider">Diff</span>
               <select
                 aria-label="Diff base version"
                 value={baseNumber ?? ""}
                 onChange={(event) => setDiffBase(Number(event.target.value))}
-                className="rounded border border-border bg-secondary px-1 py-0.5 text-[10px] text-foreground"
+                className="rounded-control border border-outline bg-secondary px-1 py-0.5 text-[10px] text-foreground"
               >
                 {versions.map((version) => (
                   <option key={version.number} value={version.number}>
@@ -745,7 +745,7 @@ export function SourceDialog({
                 aria-label="Diff against version"
                 value={compareNumber ?? ""}
                 onChange={(event) => setDiffCompare(Number(event.target.value))}
-                className="rounded border border-border bg-secondary px-1 py-0.5 text-[10px] text-foreground"
+                className="rounded-control border border-outline bg-secondary px-1 py-0.5 text-[10px] text-foreground"
               >
                 {versions.map((version) => (
                   <option key={version.number} value={version.number}>
@@ -839,7 +839,7 @@ export function AlertDialog({
           <select
             value={condition}
             onChange={(e) => setCondition(e.target.value as AlertCondition)}
-            className="rounded border border-border bg-secondary px-1 py-0.5 text-foreground"
+            className="rounded-control border border-outline bg-secondary px-1 py-0.5 text-foreground"
           >
             {(Object.keys(CONDITION_LABELS) as AlertCondition[]).map((c) => (
               <option key={c} value={c}>
@@ -854,7 +854,7 @@ export function AlertDialog({
             type="number"
             value={value}
             onChange={(e) => setValue(Number(e.target.value))}
-            className="w-24 rounded border border-border bg-secondary px-1 py-0.5 text-right text-foreground"
+            className="w-24 rounded-control border border-outline bg-secondary px-1 py-0.5 text-right text-foreground"
           />
         </label>
         <label className="flex items-center justify-between gap-2">
@@ -862,7 +862,7 @@ export function AlertDialog({
           <select
             value={interval}
             onChange={(e) => setInterval_(e.target.value)}
-            className="rounded border border-border bg-secondary px-1 py-0.5 text-foreground"
+            className="rounded-control border border-outline bg-secondary px-1 py-0.5 text-foreground"
           >
             {TIMEFRAMES.map((tf) => (
               <option key={tf} value={tf}>
@@ -877,7 +877,7 @@ export function AlertDialog({
             type="datetime-local"
             value={expiration}
             onChange={(e) => setExpiration(e.target.value)}
-            className="rounded border border-border bg-secondary px-1 py-0.5 text-foreground"
+            className="rounded-control border border-outline bg-secondary px-1 py-0.5 text-foreground"
           />
         </label>
         <label className="flex items-center justify-between gap-2">
@@ -886,7 +886,7 @@ export function AlertDialog({
             value={message}
             onChange={(e) => setMessage(e.target.value)}
             placeholder="optional"
-            className="w-40 rounded border border-border bg-secondary px-1 py-0.5 text-foreground"
+            className="w-40 rounded-control border border-outline bg-secondary px-1 py-0.5 text-foreground"
           />
         </label>
         <p className="text-[10px] text-muted-foreground/70">
@@ -894,13 +894,13 @@ export function AlertDialog({
         </p>
       </div>
       <div className="mt-3 flex justify-end gap-2">
-        <button type="button" onClick={onClose} className="rounded border border-border px-2 py-1 text-[11px]">
+        <button type="button" onClick={onClose} className="rounded-control border border-outline px-2 py-1 text-[11px]">
           Cancel
         </button>
         <button
           type="button"
           onClick={save}
-          className="rounded bg-primary px-2 py-1 text-[11px] font-medium text-primary-foreground"
+          className="rounded-control bg-primary px-2 py-1 text-[11px] font-medium text-primary-foreground"
         >
           {editing ? "Save" : "Create"}
         </button>
@@ -929,10 +929,10 @@ function TreeDialog({
           return (
             <div
               key={instance.uid}
-              className="flex items-center gap-2 rounded px-1 py-1 text-[11px] hover:bg-secondary"
+              className="flex items-center gap-2 rounded-control px-1 py-1 text-[11px] hover:bg-secondary"
               style={{ paddingLeft: instance.parentUid ? 20 : 4 }}
             >
-              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: config.color }} />
+              <span className="h-2 w-2 rounded-pill" style={{ backgroundColor: config.color }} />
               <span className="flex-1 truncate">{config.label}</span>
               <button
                 type="button"
@@ -940,7 +940,7 @@ function TreeDialog({
                 onClick={() => onUpdate(instance.uid, { visible: instance.visible === false ? undefined : false })}
                 className="text-muted-foreground hover:text-foreground"
               >
-                {instance.visible === false ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+                {instance.visible === false ? <EyeOff className="icon-xs" /> : <Eye className="icon-xs" />}
               </button>
               <button
                 type="button"
@@ -948,7 +948,7 @@ function TreeDialog({
                 onClick={() => onRemove(instance.uid)}
                 className="text-muted-foreground hover:text-foreground"
               >
-                <Trash2 className="h-3 w-3" />
+                <Trash2 className="icon-xs" />
               </button>
             </div>
           );
@@ -968,7 +968,7 @@ function ScriptChip({ uid }: { uid: string }) {
     <span
       data-script-error={uid}
       title={message}
-      className="rounded bg-red-500/15 px-1 text-[9px] font-medium uppercase text-red-400"
+      className="rounded-control bg-red-500/15 px-1 text-[9px] font-medium uppercase text-red-400"
     >
       {error.kind}
     </span>
@@ -995,7 +995,7 @@ function Modal({
     <div className="pointer-events-auto fixed inset-0 z-[80] flex items-center justify-center bg-black/50 p-6">
       <div
         className={cn(
-          "rounded-lg border border-border bg-card p-3 shadow-2xl",
+          "rounded-panel border border-outline bg-card p-3 shadow-2xl",
           full
             ? "flex h-[85vh] w-[min(1100px,92vw)] flex-col overflow-hidden"
             : "max-h-[85vh] w-[340px] overflow-y-auto",
@@ -1004,7 +1004,7 @@ function Modal({
         <div className="mb-2 flex items-center justify-between gap-2">
           <h3 className="text-xs font-semibold text-foreground">{title}</h3>
           <button type="button" onClick={onClose} className="text-muted-foreground hover:text-foreground">
-            <X className="h-4 w-4" />
+            <X className="icon-md" />
           </button>
         </div>
         {children}
@@ -1096,9 +1096,9 @@ export function IndicatorLegends({
     return (
       <>
         <div className="pointer-events-auto fixed inset-0 z-40" onClick={() => setMenuUid(null)} />
-        <div className="pointer-events-auto absolute right-0 top-full z-50 w-52 rounded border border-border bg-card py-1 shadow-xl">
+        <div className="pointer-events-auto absolute right-0 top-full z-50 w-52 rounded-control border border-outline bg-card py-1 shadow-xl">
           <MenuItem
-            icon={<Bell className="h-3 w-3" />}
+            icon={<Bell className="icon-xs" />}
             label="Add alert…"
             onClick={() => {
               setAlertUid(instance.uid);
@@ -1106,7 +1106,7 @@ export function IndicatorLegends({
             }}
           />
           {onAdd && (
-            <SubMenu icon={<ListTree className="h-3 w-3" />} label="Add indicator on indicator">
+            <SubMenu icon={<ListTree className="icon-xs" />} label="Add indicator on indicator">
               {INDICATOR_REGISTRY.map((config) => (
                 <MenuItem
                   key={config.type}
@@ -1119,7 +1119,7 @@ export function IndicatorLegends({
               ))}
             </SubMenu>
           )}
-          <SubMenu icon={<MoveVertical className="h-3 w-3" />} label="Visual order">
+          <SubMenu icon={<MoveVertical className="icon-xs" />} label="Visual order">
             <MenuItem
               label="Bring to front"
               onClick={() => {
@@ -1149,7 +1149,7 @@ export function IndicatorLegends({
               }}
             />
           </SubMenu>
-          <SubMenu icon={<Eye className="h-3 w-3" />} label="Visibility on intervals">
+          <SubMenu icon={<Eye className="icon-xs" />} label="Visibility on intervals">
             {INTERVAL_MODES.map((entry) => (
               <MenuItem
                 key={entry.mode}
@@ -1162,7 +1162,7 @@ export function IndicatorLegends({
               />
             ))}
           </SubMenu>
-          <SubMenu icon={<ArrowUp className="h-3 w-3" />} label="Move to">
+          <SubMenu icon={<ArrowUp className="icon-xs" />} label="Move to">
             <MenuItem
               label="Panel above"
               checked={instance.pane === "above"}
@@ -1180,7 +1180,7 @@ export function IndicatorLegends({
               }}
             />
           </SubMenu>
-          <SubMenu icon={<Pin className="h-3 w-3" />} label={`Pin to scale (now ${PIN_LABELS[pin]})`}>
+          <SubMenu icon={<Pin className="icon-xs" />} label={`Pin to scale (now ${PIN_LABELS[pin]})`}>
             {(["right", "newRight", "newLeft", "none"] as PinScale[]).map((scale) => (
               <MenuItem
                 key={scale}
@@ -1194,14 +1194,14 @@ export function IndicatorLegends({
             ))}
           </SubMenu>
           <MenuItem
-            icon={<ArrowDown className="h-3 w-3" />}
+            icon={<ArrowDown className="icon-xs" />}
             label="Move tables to bottom panel"
             hint="This indicator has no data table (yet)"
             disabled
           />
-          <div className="my-1 border-t border-border" />
+          <div className="my-1 border-t border-outline" />
           <MenuItem
-            icon={<Code2 className="h-3 w-3" />}
+            icon={<Code2 className="icon-xs" />}
             label="Source code…"
             onClick={() => {
               setSourceUid(instance.uid);
@@ -1209,7 +1209,7 @@ export function IndicatorLegends({
             }}
           />
           <MenuItem
-            icon={<Copy className="h-3 w-3" />}
+            icon={<Copy className="icon-xs" />}
             label="Copy"
             onClick={() => {
               onDuplicate?.(instance.uid);
@@ -1217,7 +1217,7 @@ export function IndicatorLegends({
             }}
           />
           <MenuItem
-            icon={<EyeOff className="h-3 w-3" />}
+            icon={<EyeOff className="icon-xs" />}
             label="Hide"
             onClick={() => {
               patch(instance.uid, { visible: false });
@@ -1225,7 +1225,7 @@ export function IndicatorLegends({
             }}
           />
           <MenuItem
-            icon={<Trash2 className="h-3 w-3" />}
+            icon={<Trash2 className="icon-xs" />}
             label="Remove"
             onClick={() => {
               onRemove?.(instance.uid);
@@ -1233,7 +1233,7 @@ export function IndicatorLegends({
             }}
           />
           <MenuItem
-            icon={<ListTree className="h-3 w-3" />}
+            icon={<ListTree className="icon-xs" />}
             label="Object tree"
             onClick={() => {
               setTreeOpen(true);
@@ -1241,7 +1241,7 @@ export function IndicatorLegends({
             }}
           />
           <MenuItem
-            icon={<Settings className="h-3 w-3" />}
+            icon={<Settings className="icon-xs" />}
             label="Settings"
             onClick={() => {
               onOpenSettings?.(instance.uid);
@@ -1272,12 +1272,12 @@ export function IndicatorLegends({
                 onClick={() =>
                   setCollapsed((prev) => ({ ...prev, [anchor.key]: !isCollapsed }))
                 }
-                className="pointer-events-auto mt-0.5 rounded p-0.5 text-muted-foreground hover:bg-secondary hover:text-foreground"
+                className="pointer-events-auto mt-0.5 rounded-control p-0.5 text-muted-foreground hover:bg-secondary hover:text-foreground"
               >
                 {isCollapsed ? (
-                  <ChevronRight className="h-3 w-3" />
+                  <ChevronRight className="icon-xs" />
                 ) : (
-                  <ChevronDown className="h-3 w-3" />
+                  <ChevronDown className="icon-xs" />
                 )}
               </button>
               {!isCollapsed && (
@@ -1292,10 +1292,10 @@ export function IndicatorLegends({
                         data-indicator-row
                         // One hover box: the name and every glyph live inside
                         // the same padded, hoverable plate.
-                        className="group/row pointer-events-auto relative -ml-1 flex h-5 items-center gap-1 whitespace-nowrap rounded px-1.5 text-[11px] hover:bg-secondary/50"
+                        className="group/row pointer-events-auto relative -ml-1 flex h-5 items-center gap-1 whitespace-nowrap rounded-control px-1.5 text-[11px] hover:bg-secondary/50"
                       >
                         <span
-                          className="h-1.5 w-1.5 shrink-0 rounded-full"
+                          className="h-1.5 w-1.5 shrink-0 rounded-pill"
                           style={{ backgroundColor: config.color }}
                         />
                         <button
@@ -1319,25 +1319,25 @@ export function IndicatorLegends({
                             }
                           >
                             {instance.visible === false ? (
-                              <EyeOff className="h-3 w-3" />
+                              <EyeOff className="icon-xs" />
                             ) : (
-                              <Eye className="h-3 w-3" />
+                              <Eye className="icon-xs" />
                             )}
                           </Glyph>
                           <Glyph title="Settings" onClick={() => onOpenSettings?.(instance.uid)}>
-                            <Settings className="h-3 w-3" />
+                            <Settings className="icon-xs" />
                           </Glyph>
                           <Glyph title="Source code" onClick={() => setSourceUid(instance.uid)}>
-                            <Braces className="h-3 w-3" />
+                            <Braces className="icon-xs" />
                           </Glyph>
                           <Glyph title="Remove" onClick={() => onRemove?.(instance.uid)}>
-                            <Trash2 className="h-3 w-3" />
+                            <Trash2 className="icon-xs" />
                           </Glyph>
                           <Glyph
                             title="More"
                             onClick={() => setMenuUid(open ? null : instance.uid)}
                           >
-                            <MoreHorizontal className="h-3 w-3" />
+                            <MoreHorizontal className="icon-xs" />
                           </Glyph>
                         </span>
                         {open && renderMenu(instance)}
@@ -1396,7 +1396,7 @@ function Glyph({
       type="button"
       title={title}
       onClick={onClick}
-      className="pointer-events-auto rounded p-0.5 text-muted-foreground hover:bg-secondary hover:text-foreground"
+      className="pointer-events-auto rounded-control p-0.5 text-muted-foreground hover:bg-secondary hover:text-foreground"
     >
       {children}
     </button>

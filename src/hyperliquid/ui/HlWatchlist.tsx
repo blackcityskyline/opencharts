@@ -87,7 +87,7 @@ export function HlWatchlist({ symbols, ticks, selectedSymbol, onSelect }: Watchl
 
   return (
     <div className="flex h-full flex-col" data-testid="hl-watchlist">
-      <div className="border-b border-border bg-secondary px-3 py-2">
+      <div className="border-b border-outline bg-secondary px-3 py-2">
         <h3 className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">Markets</h3>
         <input
           type="search"
@@ -100,7 +100,7 @@ export function HlWatchlist({ symbols, ticks, selectedSymbol, onSelect }: Watchl
       </div>
 
       <ScrollHint
-        wrapperClassName="border-b border-border text-[10px]"
+        wrapperClassName="border-b border-outline text-[10px]"
         className="flex gap-1 px-2 py-1"
         role="tablist"
         ariaLabel="Market categories"
@@ -120,7 +120,7 @@ export function HlWatchlist({ symbols, ticks, selectedSymbol, onSelect }: Watchl
               onClick={() => setFilter(t.id)}
               onKeyDown={(e) => onTabKey(e, i)}
               className={cn(
-                "flex items-center gap-1 whitespace-nowrap rounded px-2 py-0.5",
+                "flex items-center gap-1 whitespace-nowrap rounded-control px-2 py-0.5",
                 selected ? "bg-primary text-primary-foreground" : "hover:bg-secondary",
               )}
             >
@@ -158,7 +158,7 @@ export function HlWatchlist({ symbols, ticks, selectedSymbol, onSelect }: Watchl
                   aria-posinset={index + 1}
                   style={{ position: "absolute", top: index * ROW_HEIGHT, height: ROW_HEIGHT, left: 0, right: 0 }}
                   className={cn(
-                    "flex items-center justify-between border-b border-border/30 px-3 text-xs hover:bg-secondary",
+                    "flex items-center justify-between border-b border-outline px-3 text-xs hover:bg-secondary",
                     s.name === selectedSymbol && "bg-secondary",
                   )}
                 >
@@ -169,7 +169,7 @@ export function HlWatchlist({ symbols, ticks, selectedSymbol, onSelect }: Watchl
                     onClick={() => toggleFavorite(s.name)}
                     className={cn("mr-1 shrink-0", isFav ? "text-yellow-400" : "text-muted-foreground/30 hover:text-yellow-400/60")}
                   >
-                    <Star className="h-3 w-3" fill={isFav ? "currentColor" : "none"} />
+                    <Star className="icon-xs" fill={isFav ? "currentColor" : "none"} />
                   </button>
                   <button
                     type="button"

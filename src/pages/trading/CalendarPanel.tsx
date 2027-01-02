@@ -98,7 +98,7 @@ export function CalendarPanel({
 
   return (
     <div className="h-full flex flex-col text-[11px]">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2 py-1 border-b border-border/40 shrink-0">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2 py-1 border-b border-outline shrink-0">
         <span className="font-medium uppercase tracking-wide text-[10px] text-muted-foreground">
           Next high impact
         </span>
@@ -114,14 +114,14 @@ export function CalendarPanel({
         <button
           onClick={() => store.refresh()}
           disabled={state.loading}
-          className="ml-auto rounded border border-border px-2 py-0.5 text-[10px] text-foreground hover:bg-secondary disabled:opacity-50"
+          className="ml-auto rounded-control border border-outline px-2 py-0.5 text-[10px] text-foreground hover:bg-secondary disabled:opacity-50"
         >
           {state.loading ? "Loading…" : "Refresh"}
         </button>
       </div>
 
       {state.error && (
-        <div className="px-2 py-1 text-destructive border-b border-border/40" role="alert">
+        <div className="px-2 py-1 text-destructive border-b border-outline" role="alert">
           {state.error}
         </div>
       )}
@@ -184,13 +184,13 @@ function DayRows({
           <td className="px-1 py-0.5 font-semibold whitespace-nowrap">{event.currency}</td>
           <td className="px-1 py-0.5">
             <span
-              className={`px-1.5 py-0.5 rounded text-[9px] font-medium uppercase ${IMPACT_STYLE[event.impact]}`}
+              className={`px-1.5 py-0.5 rounded-control text-[9px] font-medium uppercase ${IMPACT_STYLE[event.impact]}`}
             >
               {event.impact}
             </span>
           </td>
           <td className="px-1 py-0.5">
-            {event.impact === "high" && <User className="inline h-3 w-3 mr-1 text-destructive" />}
+            {event.impact === "high" && <User className="inline icon-xs mr-1 text-destructive" />}
             {event.title}
           </td>
           <td className="px-1 py-0.5 text-right font-mono">{event.forecast || "--"}</td>

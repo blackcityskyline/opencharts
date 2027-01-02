@@ -98,7 +98,7 @@ function SymbolPicker({
             type="button"
             aria-label={`Remove ${id}`}
             onClick={() => setSymbols(symbols.filter((kept) => kept !== id))}
-            className="rounded bg-secondary px-1.5 py-0.5 text-[10px] text-foreground hover:bg-secondary/70"
+            className="rounded-control bg-secondary px-1.5 py-0.5 text-[10px] text-foreground hover:bg-secondary/70"
             title={`Remove ${id}`}
           >
             {shortName(id)} ×
@@ -115,7 +115,7 @@ function SymbolPicker({
         placeholder="Search the broker's symbols"
         value={query}
         onChange={(event) => setQuery(event.target.value)}
-        className="w-full rounded border border-border bg-background px-2 py-1 text-xs"
+        className="w-full rounded-control border border-outline bg-background px-2 py-1 text-xs"
       />
       {matches.length > 0 && (
         <div className="flex flex-wrap gap-1">
@@ -125,7 +125,7 @@ function SymbolPicker({
               type="button"
               aria-label={`Add ${symbol.id}`}
               onClick={() => add(symbol.id)}
-              className="rounded border border-border px-1.5 py-0.5 text-[10px] text-foreground hover:bg-secondary"
+              className="rounded-control border border-outline px-1.5 py-0.5 text-[10px] text-foreground hover:bg-secondary"
             >
               {symbol.name}
             </button>
@@ -173,7 +173,7 @@ function KindForm({
 }) {
   return (
     <form
-      className="space-y-1.5 rounded border border-border bg-secondary/30 p-2"
+      className="space-y-1.5 rounded-control border border-outline bg-secondary/30 p-2"
       onSubmit={(event) => {
         event.preventDefault();
         onSubmit();
@@ -184,14 +184,14 @@ function KindForm({
         placeholder="e.g. Pepperstone demo, FTMO live"
         value={label}
         onChange={(event) => setLabel(event.target.value)}
-        className="w-full rounded border border-border bg-background px-2 py-1 text-xs"
+        className="w-full rounded-control border border-outline bg-background px-2 py-1 text-xs"
       />
       {kind.environments.length > 0 && (
         <select
           aria-label="Environment"
           value={environment}
           onChange={(event) => setEnvironment(event.target.value)}
-          className="w-full rounded border border-border bg-background px-2 py-1 text-xs"
+          className="w-full rounded-control border border-outline bg-background px-2 py-1 text-xs"
         >
           {kind.environments.map((name) => (
             <option key={name} value={name}>
@@ -212,7 +212,7 @@ function KindForm({
             autoComplete={field.secret ? "new-password" : "off"}
             value={fields[field.key] ?? ""}
             onChange={(event) => setFields({ ...fields, [field.key]: event.target.value })}
-            className="w-full rounded border border-border bg-background px-2 py-1 text-xs"
+            className="w-full rounded-control border border-outline bg-background px-2 py-1 text-xs"
           />
           {field.help && <span className="block text-[10px] text-muted-foreground/70">{field.help}</span>}
         </label>
@@ -223,7 +223,7 @@ function KindForm({
           aria-label="Connection route"
           value={proxyId}
           onChange={(event) => setProxyId(event.target.value)}
-          className="w-full rounded border border-border bg-background px-2 py-1 text-xs"
+          className="w-full rounded-control border border-outline bg-background px-2 py-1 text-xs"
         >
           <option value="">Global default</option>
           <option value="direct">Direct, no proxy</option>
@@ -251,7 +251,7 @@ function KindForm({
         <button
           type="submit"
           disabled={label.trim() === ""}
-          className="rounded bg-primary/20 px-2 py-1 text-[11px] text-primary hover:bg-primary/30 disabled:opacity-50"
+          className="rounded-control bg-primary/20 px-2 py-1 text-[11px] text-primary hover:bg-primary/30 disabled:opacity-50"
         >
           {submitLabel}
         </button>
@@ -482,7 +482,7 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
         {sources.map((source) => (
           <li
             key={source.id}
-            className="rounded border border-border bg-secondary/20 px-2 py-1.5"
+            className="rounded-control border border-outline bg-secondary/20 px-2 py-1.5"
           >
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
@@ -520,12 +520,12 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
                   onClick={() => void test(source)}
                   title="Test"
                   aria-label={`Test ${source.label}`}
-                  className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
+                  className="rounded-control p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
                 >
                   {busy === source.id ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
+                    <Loader2 className="icon-xs animate-spin" />
                   ) : (
-                    <Zap className="h-3 w-3" />
+                    <Zap className="icon-xs" />
                   )}
                 </button>
                 {kinds.find((kind) => kind.id === source.kind)?.fields.length ? (
@@ -533,22 +533,22 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
                     onClick={() => startReplace(source)}
                     title="Replace key"
                     aria-label={`Replace key for ${source.label}`}
-                    className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
+                    className="rounded-control p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
                   >
-                    <Pencil className="h-3 w-3" />
+                    <Pencil className="icon-xs" />
                   </button>
                 ) : null}
                 <button
                   onClick={() => void toggleFallback(source)}
                   title="Go direct when the proxy fails"
                   aria-label={`Toggle proxy fallback for ${source.label}`}
-                  className="rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+                  className="rounded-control px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-secondary hover:text-foreground"
                 >
                   {source.fallbackDirect ? "Fallback on" : "Fallback off"}
                 </button>
                 <button
                   onClick={() => void toggle(source)}
-                  className="rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-secondary hover:text-foreground"
+                  className="rounded-control px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-secondary hover:text-foreground"
                 >
                   {source.enabled ? "Disable" : "Enable"}
                 </button>
@@ -556,9 +556,9 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
                   onClick={() => void remove(source)}
                   title="Delete"
                   aria-label={`Delete ${source.label}`}
-                  className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-red-400"
+                  className="rounded-control p-1 text-muted-foreground hover:bg-secondary hover:text-red-400"
                 >
-                  <Trash2 className="h-3 w-3" />
+                  <Trash2 className="icon-xs" />
                 </button>
               </div>
             </div>
@@ -599,10 +599,10 @@ export function DataSourcesTab({ baseUrl = "" }: { baseUrl?: string }) {
               <button
                 key={kind.id}
                 onClick={() => void open(kind)}
-                className="flex items-center gap-1 rounded border border-border px-2 py-1 text-[11px] text-foreground hover:bg-secondary"
+                className="flex items-center gap-1 rounded-control border border-outline px-2 py-1 text-[11px] text-foreground hover:bg-secondary"
                 title={kind.help}
               >
-                <Plus className="h-3 w-3" />
+                <Plus className="icon-xs" />
                 {kind.label}
               </button>
             ))}

@@ -109,18 +109,18 @@ export function ToolbarDropdown({
           }
         }}
         className={cn(
-          "flex min-h-7 items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors",
+          "flex min-h-7 items-center gap-1 rounded-control px-2 py-1 text-xs font-medium transition-colors",
           iconOnly && "gap-0.5 px-1.5",
           open
             ? "bg-secondary text-foreground"
             : "text-muted-foreground hover:bg-secondary/80 hover:text-foreground",
         )}
       >
-        {Icon && <Icon className="h-3.5 w-3.5" />}
+        {Icon && <Icon className="icon-sm" />}
         {!iconOnly && <span>{label}</span>}
         {badge}
         {!iconOnly && (
-          <ChevronDown className={cn("h-3 w-3 transition-transform", open && "rotate-180")} />
+          <ChevronDown className={cn("icon-xs transition-transform", open && "rotate-180")} />
         )}
       </button>
       {open && (
@@ -144,7 +144,7 @@ export function ToolbarDropdown({
             }
           }}
           className={cn(
-            "absolute top-full z-[80] mt-1 max-h-[70vh] min-w-56 overflow-y-auto rounded-lg border border-border bg-card py-1 text-xs shadow-2xl",
+            "absolute top-full z-[80] mt-1 max-h-[70vh] min-w-56 overflow-y-auto rounded-panel border border-outline bg-card py-1 text-xs shadow-2xl",
             align === "right" ? "right-0" : "left-0",
           )}
         >
@@ -189,7 +189,7 @@ export function MenuButton({
         active && "bg-primary/15 text-primary",
       )}
     >
-      {Icon && <Icon className="h-3.5 w-3.5 shrink-0" />}
+      {Icon && <Icon className="icon-sm shrink-0" />}
       <span className="flex-1 truncate">{label}</span>
       {shortcut != null && (
         <span className="text-[10px] tabular-nums text-muted-foreground/70">{shortcut}</span>

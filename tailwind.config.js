@@ -38,11 +38,32 @@ export default {
         warning: "hsl(var(--warning))",
         buy: "hsl(var(--buy))",
         sell: "hsl(var(--sell))",
+        outline: "hsl(var(--outline) / <alpha-value>)",
+        "state-hover": "hsl(var(--state-hover) / <alpha-value>)",
+        "state-active": "hsl(var(--state-active) / <alpha-value>)",
+        "state-focus": "hsl(var(--state-focus) / <alpha-value>)",
       },
       borderRadius: {
-        lg: "var(--radius)",
-        md: "calc(var(--radius) - 2px)",
-        sm: "calc(var(--radius) - 4px)",
+        control: "var(--radius-control)",
+        panel: "var(--radius-panel)",
+        pill: "var(--radius-pill)",
+      },
+      borderWidth: {
+        DEFAULT: "var(--border-width)",
+      },
+      height: {
+        control: "var(--control-height)",
+        "control-sm": "var(--control-height-sm)",
+        "control-lg": "var(--control-height-lg)",
+        "control-icon": "var(--control-height-icon)",
+      },
+      width: {
+        "control-icon": "var(--control-height-icon)",
+      },
+      spacing: {
+        "control-x": "var(--control-px)",
+        "control-y": "var(--control-py)",
+        "control-gap": "var(--control-gap)",
       },
       fontFamily: {
         sans: ["Inter", "system-ui", "-apple-system", "sans-serif"],

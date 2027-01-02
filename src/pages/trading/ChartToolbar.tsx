@@ -319,7 +319,7 @@ export function ChartToolbar({
         />
       </Suspense>
       {onSetIndicators && onSetPlugins && (
-        <div className="mt-1 border-t border-border/60 pt-1">
+        <div className="mt-1 border-t border-outline pt-1">
           <p className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
             Templates
           </p>
@@ -354,7 +354,7 @@ export function ChartToolbar({
           }}
         />
       ))}
-      <div className="my-1 border-t border-border" />
+      <div className="my-1 border-t border-outline" />
       <MenuButton
         icon={Magnet}
         label={magnetMode === "strong" ? "Magnet: strong" : magnetMode === "weak" ? "Magnet: weak" : "Magnet: off"}
@@ -380,7 +380,7 @@ export function ChartToolbar({
           }}
         />
       )}
-      <div className="my-1 border-t border-border" />
+      <div className="my-1 border-t border-outline" />
       <p className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
         Chart Plugins
       </p>
@@ -417,7 +417,7 @@ export function ChartToolbar({
             isReplaying ? "bg-primary/15 text-primary" : "text-foreground",
           )}
         >
-          <History className="h-3.5 w-3.5" />
+          <History className="icon-sm" />
           <span className="flex-1">Replay</span>
           <span className="text-[10px] text-muted-foreground/70">R</span>
         </button>
@@ -579,7 +579,7 @@ export function ChartToolbar({
                       item.active && "bg-primary/15 text-primary",
                     )}
                   >
-                    <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <Icon className="icon-sm shrink-0" aria-hidden="true" />
                     <span className="flex-1 truncate">{item.label}</span>
                     {item.shortcut && (
                       <span className="text-[10px] tabular-nums text-muted-foreground/70">
@@ -598,12 +598,12 @@ export function ChartToolbar({
                         onTogglePinPanel?.(item.panel!);
                       }}
                       className={cn(
-                        "mr-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-secondary",
+                        "mr-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-control transition-colors hover:bg-secondary",
                         pinned ? "text-primary" : "text-muted-foreground",
                       )}
                     >
                       <Pin
-                        className="h-3 w-3"
+                        className="icon-xs"
                         fill={pinned ? "currentColor" : "none"}
                         aria-hidden="true"
                       />
@@ -633,7 +633,7 @@ export function ChartToolbar({
           }}
         />
       ))}
-      <div className="my-1 border-t border-border" />
+      <div className="my-1 border-t border-outline" />
       <MenuButton
         icon={showRightPanel ? PanelRightClose : PanelRightOpen}
         label={showRightPanel ? "Hide side panel" : "Show side panel"}
@@ -660,7 +660,7 @@ export function ChartToolbar({
         onClick={toggleFullscreen}
       />
       <MenuButton icon={Moon} label="Theme" shortcut="Alt+Shift+T" onClick={cycleTheme} />
-      <div className="my-1 border-t border-border" />
+      <div className="my-1 border-t border-outline" />
       <p className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
         Screenshot
       </p>
@@ -699,7 +699,7 @@ export function ChartToolbar({
             if (onOpenSearch) onOpenSearch();
             else window.dispatchEvent(new Event("oc:open-search"));
           }}
-          className="flex items-center gap-1.5 rounded-md px-2 py-1 text-sm font-bold tracking-tight hover:bg-secondary"
+          className="flex items-center gap-1.5 rounded-control px-2 py-1 text-sm font-bold tracking-tight hover:bg-secondary"
           title="Symbol"
         >
           {selectedSymbol}
@@ -707,12 +707,12 @@ export function ChartToolbar({
         </button>
       </div>
       {tick && showBidAsk && (
-        <div className="flex shrink-0 items-center gap-1 border-l border-r border-border px-1.5 md:gap-1.5 md:px-2">
-          <span className="inline-flex items-center gap-1 rounded bg-buy/15 px-1 py-0.5 font-mono text-[12px] font-bold tabular-nums tracking-tight text-buy md:px-1.5 md:text-[13px]">
+        <div className="flex shrink-0 items-center gap-1 border-l border-r border-outline px-1.5 md:gap-1.5 md:px-2">
+          <span className="inline-flex items-center gap-1 rounded-control bg-buy/15 px-1 py-0.5 font-mono text-[12px] font-bold tabular-nums tracking-tight text-buy md:px-1.5 md:text-[13px]">
             {formatNumber(tick.bid, symbolInfo?.tickSize ? tickSizeDecimals(symbolInfo.tickSize) || 2 : 5)}
           </span>
           <span className="text-xs font-medium text-muted-foreground">/</span>
-          <span className="inline-flex items-center gap-1 rounded bg-sell/15 px-1 py-0.5 font-mono text-[12px] font-bold tabular-nums tracking-tight text-sell md:px-1.5 md:text-[13px]">
+          <span className="inline-flex items-center gap-1 rounded-control bg-sell/15 px-1 py-0.5 font-mono text-[12px] font-bold tabular-nums tracking-tight text-sell md:px-1.5 md:text-[13px]">
             {formatNumber(tick.ask, symbolInfo?.tickSize ? tickSizeDecimals(symbolInfo.tickSize) || 2 : 5)}
           </span>
           <span className="ml-0.5 hidden text-xs font-medium text-muted-foreground md:inline">
@@ -733,7 +733,7 @@ export function ChartToolbar({
             onClick={() => selectTimeframe(tf)}
             title={`Switch to ${tf}`}
             className={cn(
-              "shrink-0 rounded-md px-2 py-1 text-xs font-medium transition-all",
+              "shrink-0 rounded-control px-2 py-1 text-xs font-medium transition-all",
               tf === timeframe
                 ? "bg-primary text-primary-foreground shadow-sm"
                 : "text-muted-foreground hover:bg-secondary/80 hover:text-foreground",
@@ -751,7 +751,7 @@ export function ChartToolbar({
       >
         {(close) => chartTypeMenu(close)}
       </ToolbarDropdown>
-      <div className="mx-1 h-4 shrink-0 border-l border-border" />
+      <div className="mx-1 h-4 shrink-0 border-l border-outline" />
       <ToolbarDropdown
         label="Indicators"
         icon={LineChart}
@@ -759,7 +759,7 @@ export function ChartToolbar({
         indicatorCount={activeIndicators.length}
         badge={
           activeIndicators.length > 0 ? (
-            <span className="rounded-full bg-primary px-1 text-[9px] text-primary-foreground">
+            <span className="rounded-pill bg-primary px-1 text-[9px] text-primary-foreground">
               {activeIndicators.length}
             </span>
           ) : null
@@ -791,7 +791,7 @@ export function ChartToolbar({
           {(close) => (
             <>
               {replayPanel(close)}
-              <div className="my-1 border-t border-border" />
+              <div className="my-1 border-t border-outline" />
               {layoutPanel(close)}
             </>
           )}
@@ -899,7 +899,7 @@ function TimeframeDropdown({
         title="Chart interval"
         aria-label="Chart interval"
         className={cn(
-          "flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors",
+          "flex items-center gap-1 rounded-control px-2 py-1 text-xs font-medium transition-colors",
           open ? "bg-secondary text-foreground" : "hover:bg-secondary/80 text-muted-foreground hover:text-foreground",
         )}
       >
@@ -919,7 +919,7 @@ function TimeframeDropdown({
               else if (event.key === "Home") moveFocus(event, "first");
               else if (event.key === "End") moveFocus(event, "last");
             }}
-            className="absolute left-0 top-full z-50 mt-1 max-h-[70vh] w-56 overflow-y-auto rounded-lg border border-border bg-card/95 py-1 shadow-2xl backdrop-blur-xl"
+            className="absolute left-0 top-full z-50 mt-1 max-h-[70vh] w-56 overflow-y-auto rounded-panel border border-outline bg-card/95 py-1 shadow-2xl backdrop-blur-xl"
           >
             <div className="px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
               Interval
@@ -930,7 +930,7 @@ function TimeframeDropdown({
               return (
                 <div key={meta.tf}>
                   {newUnit && (
-                    <div className="mt-1 border-t border-border/60 px-3 pb-1 pt-1.5 text-[9px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+                    <div className="mt-1 border-t border-outline px-3 pb-1 pt-1.5 text-[9px] font-semibold uppercase tracking-wider text-muted-foreground/70">
                       {meta.unit === "tick" ? "ticks" : `${meta.unit}s`}
                     </div>
                   )}
@@ -958,7 +958,7 @@ function TimeframeDropdown({
                     >
                       <Star
                         className={cn(
-                          "h-3.5 w-3.5 transition-colors",
+                          "icon-sm transition-colors",
                           favorited ? "fill-primary text-primary" : "text-muted-foreground group-hover:text-primary",
                         )}
                       />
@@ -967,7 +967,7 @@ function TimeframeDropdown({
                 </div>
               );
             })}
-            <div className="mt-1 flex items-center gap-1 border-t border-border px-2 pb-1.5 pt-2">
+            <div className="mt-1 flex items-center gap-1 border-t border-outline px-2 pb-1.5 pt-2">
               <input
                 type="number"
                 min={1}
@@ -975,13 +975,13 @@ function TimeframeDropdown({
                 value={draftStep}
                 onChange={(event) => setDraftStep(event.target.value)}
                 aria-label="Custom interval size"
-                className="w-16 rounded border border-border bg-secondary px-1 py-1 text-xs text-foreground"
+                className="w-16 rounded-control border border-outline bg-secondary px-1 py-1 text-xs text-foreground"
               />
               <select
                 value={draftUnit}
                 onChange={(event) => setDraftUnit(event.target.value as IntervalUnit)}
                 aria-label="Custom interval unit"
-                className="flex-1 rounded border border-border bg-secondary px-1 py-1 text-xs text-foreground"
+                className="flex-1 rounded-control border border-outline bg-secondary px-1 py-1 text-xs text-foreground"
               >
                 {(["tick", "sec", "min", "hour", "day", "week", "month", "year"] as const).map((unit) => (
                   <option key={unit} value={unit}>
@@ -995,9 +995,9 @@ function TimeframeDropdown({
                 disabled={draftKey == null}
                 title="Add this interval"
                 aria-label="Add this interval"
-                className="rounded border border-border px-1.5 py-1 text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-40"
+                className="rounded-control border border-outline px-1.5 py-1 text-muted-foreground hover:bg-secondary hover:text-foreground disabled:opacity-40"
               >
-                <Plus className="h-3.5 w-3.5" />
+                <Plus className="icon-sm" />
               </button>
             </div>
           </div>

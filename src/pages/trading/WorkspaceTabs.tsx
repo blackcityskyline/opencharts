@@ -74,13 +74,13 @@ export function WorkspaceTabs({
               }
             }}
             className={cn(
-              "group flex h-7 min-w-0 max-w-[160px] cursor-pointer items-center gap-1 rounded-md border px-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary",
+              "group flex h-7 min-w-0 max-w-[160px] cursor-pointer items-center gap-1 rounded-control border px-2 text-xs transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary",
               selected
-                ? "border-primary/40 bg-primary/15 text-foreground"
+                ? "border-outline bg-primary/15 text-foreground"
                 : "border-transparent text-muted-foreground hover:bg-secondary hover:text-foreground",
             )}
           >
-            <LayoutGrid className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <LayoutGrid className="icon-sm shrink-0" aria-hidden="true" />
             {editing === layout.name ? (
               <input
                 autoFocus
@@ -99,7 +99,7 @@ export function WorkspaceTabs({
                   }
                 }}
                 onClick={(event) => event.stopPropagation()}
-                className="min-w-0 flex-1 rounded-sm border border-border px-1 py-0 text-xs"
+                className="min-w-0 flex-1 rounded-control border border-outline px-1 py-0 text-xs"
               />
             ) : (
               <span className="min-w-0 flex-1 truncate">{layout.name}</span>
@@ -112,9 +112,9 @@ export function WorkspaceTabs({
                 event.stopPropagation();
                 onClose(layout.name);
               }}
-              className="rounded-sm p-0.5 text-muted-foreground opacity-70 hover:bg-background hover:text-foreground group-hover:opacity-100"
+              className="rounded-control p-0.5 text-muted-foreground opacity-70 hover:bg-background hover:text-foreground group-hover:opacity-100"
             >
-              <X className="h-3 w-3" aria-hidden="true" />
+              <X className="icon-xs" aria-hidden="true" />
             </button>
           </div>
         );

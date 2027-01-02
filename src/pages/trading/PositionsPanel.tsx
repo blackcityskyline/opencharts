@@ -317,7 +317,7 @@ export function PositionsPanel({
 
   return (
     <div className="flex h-full flex-col overflow-hidden text-[12px] text-foreground" aria-label="Positions">
-      <div className="flex items-center gap-2 border-b border-border px-2 py-1">
+      <div className="flex items-center gap-2 border-b border-outline px-2 py-1">
         <span className="text-muted-foreground">Positions</span>
         <select
           aria-label="Close all scope"
@@ -340,14 +340,14 @@ export function PositionsPanel({
         </select>
         <button
           type="button"
-          className="rounded border border-border px-2 py-0.5 text-[11px] hover:border-primary"
+          className="rounded-control border border-outline px-2 py-0.5 text-[11px] hover:border-outline"
           onClick={() => setConfirming(visible)}
         >
           Close all
         </button>
       </div>
 
-      <div className="flex gap-3 border-b border-border px-2 py-1 text-[11px] text-muted-foreground">
+      <div className="flex gap-3 border-b border-outline px-2 py-1 text-[11px] text-muted-foreground">
         <span>Balance ${balance.toFixed(2)}</span>
         <span>Equity ${equity.toFixed(2)}</span>
         <span>Day {money(dayPnl)}</span>
@@ -356,14 +356,14 @@ export function PositionsPanel({
       {(noAccount || blockReason) && (
         <div
           role="status"
-          className="flex items-center gap-2 border-b border-border px-2 py-1 text-[11px] text-warning"
+          className="flex items-center gap-2 border-b border-outline px-2 py-1 text-[11px] text-warning"
         >
           {noAccount ? (
             <>
-              <span>no trading account</span>
+              <span>No trading account.</span>
               <button
                 type="button"
-                className="rounded border border-border px-2 py-0.5 text-[11px] text-foreground hover:border-primary"
+                className="ui-control px-2 py-0.5 text-[11px]"
                 onClick={() =>
                   window.dispatchEvent(
                     new CustomEvent(OPEN_CHART_SETTINGS, {
@@ -373,7 +373,7 @@ export function PositionsPanel({
                   )
                 }
               >
-                Trading accounts
+                Open Trading accounts
               </button>
             </>
           ) : (
@@ -406,7 +406,7 @@ export function PositionsPanel({
                 <tr
                   key={row.key}
                   aria-selected={selected === row.key}
-                  className="group border-t border-border/50 hover:bg-secondary/40 focus-within:bg-secondary/40"
+                  className="group border-t border-outline hover:bg-secondary/40 focus-within:bg-secondary/40"
                   data-kind={row.kind}
                   onClick={() => {
                     setSelected(row.key);
@@ -477,11 +477,11 @@ export function PositionsPanel({
 
       {confirming && (
         <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/40">
-          <div role="dialog" aria-label="Close all" className="w-[420px] max-w-[94vw] rounded border border-border bg-card p-3">
+          <div role="dialog" aria-label="Close all" className="w-[420px] max-w-[94vw] rounded-control border border-outline bg-card p-3">
             <h2 className="mb-2 text-sm">Close {confirming.length} rows?</h2>
             <ul className="max-h-[40vh] overflow-auto text-[11px]">
               {confirming.map((row) => (
-                <li key={row.key} className="flex justify-between border-t border-border py-1">
+                <li key={row.key} className="flex justify-between border-t border-outline py-1">
                   <span>
                     {row.label} · {row.symbol} · {row.side}
                   </span>
@@ -490,12 +490,12 @@ export function PositionsPanel({
               ))}
             </ul>
             <div className="mt-3 flex justify-end gap-2">
-              <button type="button" className="rounded border border-border px-3 py-1" onClick={() => setConfirming(null)}>
+              <button type="button" className="rounded-control border border-outline px-3 py-1" onClick={() => setConfirming(null)}>
                 Cancel
               </button>
               <button
                 type="button"
-                className="rounded border border-primary bg-primary/10 px-3 py-1"
+                className="rounded-control border border-outline bg-primary/10 px-3 py-1"
                 onClick={() => closeAll(confirming)}
               >
                 Close all

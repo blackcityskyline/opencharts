@@ -89,7 +89,7 @@ export function TradeRiskBar({
 
   if (labWorkspace && !labAccountId) {
     return (
-      <div className="absolute left-2 top-9 z-30 rounded border border-border bg-card/95 px-2 py-1 text-[11px] text-muted-foreground">
+      <div className="absolute left-2 top-9 z-30 rounded-control border border-outline bg-card/95 px-2 py-1 text-[11px] text-muted-foreground">
         Select a lab account to use the risk bar
       </div>
     );

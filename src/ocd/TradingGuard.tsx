@@ -251,7 +251,7 @@ export function AccountTab({
         {info?.sessions.map((session) => (
           <div
             key={session.id}
-            className="flex items-center justify-between gap-2 rounded-md border border-border p-2"
+            className="flex items-center justify-between gap-2 rounded-control border border-outline p-2"
           >
             <span>
               {session.current ? "This device" : "Another session"} · signed in{" "}
@@ -270,14 +270,14 @@ export function AccountTab({
         ))}
       </section>
 
-      <form className="space-y-2 rounded-md border border-border/60 bg-background/30 p-3" onSubmit={savePassword}>
+      <form className="space-y-2 rounded-control border border-outline bg-background/30 p-3" onSubmit={savePassword}>
         <h3 className="font-medium">Password</h3>
         <div className="flex flex-wrap items-center gap-1">
           <input
             aria-label="Current password"
             type="password"
             autoComplete="current-password"
-            className="h-7 w-36 rounded border border-border bg-background px-1"
+            className="h-7 w-36 rounded-control border border-outline bg-background px-1"
             value={current}
             onChange={(event) => setCurrent(event.target.value)}
           />
@@ -285,7 +285,7 @@ export function AccountTab({
             aria-label="New password"
             type="password"
             autoComplete="new-password"
-            className="h-7 w-36 rounded border border-border bg-background px-1"
+            className="h-7 w-36 rounded-control border border-outline bg-background px-1"
             value={next}
             onChange={(event) => setNext(event.target.value)}
           />
@@ -303,7 +303,7 @@ export function AccountTab({
         </p>
       </form>
 
-      <form className="space-y-2 rounded-md border border-border/60 bg-background/30 p-3" onSubmit={savePin}>
+      <form className="space-y-2 rounded-control border border-outline bg-background/30 p-3" onSubmit={savePin}>
         <h3 className="font-medium">Trading PIN</h3>
         <div className="flex flex-wrap items-center gap-1">
           {pinSet && (
@@ -311,7 +311,7 @@ export function AccountTab({
               aria-label="Current PIN"
               type="password"
               autoComplete="off"
-              className="h-7 w-28 rounded border border-border bg-background px-1"
+              className="h-7 w-28 rounded-control border border-outline bg-background px-1"
               value={currentPin}
               onChange={(event) => setCurrentPin(event.target.value)}
             />
@@ -320,7 +320,7 @@ export function AccountTab({
             aria-label="New PIN"
             type="password"
             autoComplete="off"
-            className="h-7 w-28 rounded border border-border bg-background px-1"
+            className="h-7 w-28 rounded-control border border-outline bg-background px-1"
             value={pin}
             onChange={(event) => setPin(event.target.value)}
           />
@@ -521,7 +521,7 @@ export function ScriptRequestsTab({
         <p
           data-script-requests-error
           role="alert"
-          className="rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1 text-xs"
+          className="rounded-control border border-outline bg-destructive/10 px-2 py-1 text-xs"
         >
           {error}
         </p>
@@ -536,7 +536,7 @@ export function ScriptRequestsTab({
         <div
           key={request.id}
           data-script-request={request.id}
-          className="rounded-md border border-border p-2"
+          className="rounded-control border border-outline p-2"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="font-mono text-xs font-medium">
@@ -550,7 +550,7 @@ export function ScriptRequestsTab({
           </p>
           <div
             data-request-diff
-            className="mt-1 rounded border border-border bg-background py-1 font-mono text-[11px] leading-5"
+            className="mt-1 rounded-control border border-outline bg-background py-1 font-mono text-[11px] leading-5"
           >
             {request.diff.lines.length === 0 ? (
               <p className="px-2 text-muted-foreground">No textual changes.</p>
@@ -591,7 +591,7 @@ export function ScriptRequestsTab({
           </div>
         </div>
       ))}
-      <div className="space-y-2 border-t border-border pt-2" data-script-server-alerts>
+      <div className="space-y-2 border-t border-outline pt-2" data-script-server-alerts>
         <div className="flex items-center justify-between gap-2">
           <h3 className="text-xs font-semibold">Server script alerts</h3>
           <span className="text-[11px] text-muted-foreground">
@@ -602,7 +602,7 @@ export function ScriptRequestsTab({
           <p
             data-script-alerts-error
             role="alert"
-            className="rounded-md border border-destructive/40 bg-destructive/10 px-2 py-1 text-xs"
+            className="rounded-control border border-outline bg-destructive/10 px-2 py-1 text-xs"
           >
             {alertsError}
           </p>
@@ -623,7 +623,7 @@ export function ScriptRequestsTab({
             <div
               key={script.id}
               data-script-alert-row={script.id}
-              className="rounded-md border border-border p-2"
+              className="rounded-control border border-outline p-2"
             >
               <div className="flex items-center justify-between gap-2">
                 <label className="inline-flex items-center gap-1 text-xs">
@@ -750,7 +750,7 @@ export function DraftsTab({
         </p>
       )}
       {drafts?.map((draft) => (
-        <div key={draft.id} className="rounded-md border border-border p-2">
+        <div key={draft.id} className="rounded-control border border-outline p-2">
           <div className="flex items-center justify-between gap-2">
             <span className="font-mono text-xs font-medium">
               {draft.symbol} · {draft.side} {draft.lots}
@@ -790,7 +790,7 @@ export function DraftsTab({
         <section
           role="region"
           aria-labelledby="draft-sheet-title"
-          className="space-y-3 rounded-md border border-border bg-background/40 p-3 text-sm"
+          className="space-y-3 rounded-control border border-outline bg-background/40 p-3 text-sm"
         >
           <div className="flex items-center justify-between">
             <h2 id="draft-sheet-title" className="font-semibold">
@@ -815,7 +815,7 @@ export function DraftsTab({
             <Field label="Expires" value={`in ${expiresText(sheet.expiresAt)}`} />
           </dl>
           {sheet.note.trim().length > 0 && (
-            <p className="whitespace-pre-wrap rounded-md bg-secondary/60 p-2 text-xs">
+            <p className="whitespace-pre-wrap rounded-control bg-secondary/60 p-2 text-xs">
               {sheet.note}
             </p>
           )}
@@ -846,7 +846,7 @@ export function DraftsTab({
       {unlocking && (
         <div
           data-draft-pin
-          className="space-y-3 rounded-md border border-border bg-background/40 p-3 text-sm"
+          className="space-y-3 rounded-control border border-outline bg-background/40 p-3 text-sm"
         >
           <PinPrompt
             baseUrl={baseUrl}
@@ -935,12 +935,12 @@ function RouteEditor({
   }
 
   return (
-    <div className="mt-1 space-y-1 rounded border border-border/40 px-1.5 py-1">
+    <div className="mt-1 space-y-1 rounded-control border border-outline px-1.5 py-1">
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="text-[11px] text-muted-foreground">route</span>
         <select
           aria-label={`Route for ${account.label}`}
-          className="h-6 rounded border border-border bg-background px-1 text-[11px]"
+          className="h-6 rounded-control border border-outline bg-background px-1 text-[11px]"
           value={choice}
           onChange={(event) => setChoice(event.target.value)}
         >
@@ -968,7 +968,7 @@ function RouteEditor({
           aria-label={`PIN for ${account.label}`}
           type="password"
           autoComplete="off"
-          className="h-6 w-24 rounded border border-border bg-background px-1 text-[11px]"
+          className="h-6 w-24 rounded-control border border-outline bg-background px-1 text-[11px]"
           placeholder="PIN (live)"
           value={pin}
           onChange={(event) => setPin(event.target.value)}
@@ -1084,7 +1084,7 @@ export function AccountsTab({ baseUrl }: { baseUrl: string }) {
             <li
               key={account.id}
               data-account-card
-              className="space-y-2 rounded-lg border border-border bg-background/30 p-3 text-xs"
+              className="space-y-2 rounded-panel border border-outline bg-background/30 p-3 text-xs"
             >
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="font-medium">{account.label}</span>
@@ -1229,7 +1229,7 @@ function emptyCtrader(environment: "demo" | "live"): CtraderFields {
 }
 
 const fieldClass =
-  "w-full rounded-md border border-border bg-background px-2 py-1 text-xs";
+  "w-full rounded-control border border-outline bg-background px-2 py-1 text-xs";
 
 function NewAccountForm({
   baseUrl,
@@ -1424,7 +1424,7 @@ function NewAccountForm({
   }
 
   return (
-    <form onSubmit={submit} className="space-y-2 rounded-md border border-border/60 p-2">
+    <form onSubmit={submit} className="space-y-2 rounded-control border border-outline p-2">
       <label className="block text-xs font-medium" htmlFor="account-label">
         Label
       </label>
@@ -1502,7 +1502,7 @@ function NewAccountForm({
         </Button>
       )}
       {isCtrader && linkedSource && (
-        <p className="rounded border border-border/60 bg-secondary/20 px-2 py-1 text-[11px] text-muted-foreground">
+        <p className="rounded-control border border-outline bg-secondary/20 px-2 py-1 text-[11px] text-muted-foreground">
           Uses the {linkedSource.label} data source credential
         </p>
       )}
@@ -1531,7 +1531,7 @@ function NewAccountForm({
             </label>
           ))}
           {account && (
-            <div className="space-y-1 rounded border border-border/60 bg-secondary/20 p-1.5">
+            <div className="space-y-1 rounded-control border border-outline bg-secondary/20 p-1.5">
               <Button type="button" size="sm" onClick={() => void connect()}>
                 Connect with cTrader
               </Button>
@@ -1735,7 +1735,7 @@ export function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: bo
 
   return (
     <div className="space-y-3 text-xs">
-      <div className="flex items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/5 p-2">
+      <div className="flex items-center justify-between gap-2 rounded-control border border-outline bg-destructive/5 p-2">
         <div>
           <p className="font-medium">Stop all agents</p>
           <p className="text-muted-foreground">
@@ -1746,7 +1746,7 @@ export function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: bo
           Stop all agents
         </Button>
       </div>
-      <div className="space-y-1 rounded-md border border-border/60 p-2">
+      <div className="space-y-1 rounded-control border border-outline p-2">
         <div className="flex items-center justify-between gap-2">
           <p className="font-medium">MCP connection</p>
           <Button size="sm" variant="outline" onClick={() => void copy(mcpUrl)}>
@@ -1769,7 +1769,7 @@ export function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: bo
                     Copy
                   </Button>
                 </div>
-                <pre className="overflow-x-auto rounded-md border border-border/60 bg-muted/40 p-2 font-mono text-[11px]">
+                <pre className="overflow-x-auto rounded-control border border-outline bg-muted/40 p-2 font-mono text-[11px]">
                   {snippet.text}
                 </pre>
                 <p className="text-muted-foreground">{snippet.note}</p>
@@ -1785,7 +1785,7 @@ export function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: bo
         <p className="text-muted-foreground">{HARNESS_TLS_NOTE}</p>
       </div>
       {minted && (
-        <div className="space-y-1 rounded-md border border-primary/40 bg-primary/5 p-2">
+        <div className="space-y-1 rounded-control border border-outline bg-primary/5 p-2">
           <p className="font-medium">Copy this token now — it is not shown again.</p>
           <code className="block break-all font-mono">{minted}</code>
           <Button size="sm" variant="outline" onClick={() => setMinted(null)}>
@@ -1804,10 +1804,10 @@ export function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: bo
             return (
             <li
               key={token.id}
-              className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border bg-background/30 p-3"
+              className="flex flex-wrap items-center gap-1.5 rounded-panel border border-outline bg-background/30 p-3"
             >
               <span className="font-medium">{token.label}</span>
-              <span className="rounded bg-muted px-1 text-muted-foreground">{token.kind}</span>
+              <span className="rounded-control bg-muted px-1 text-muted-foreground">{token.kind}</span>
               <code className="text-muted-foreground">{token.prefix}…</code>
               <span className="text-muted-foreground">{token.scopes.join(", ")}</span>
               <span className="text-muted-foreground">
@@ -1840,7 +1840,7 @@ export function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: bo
                       key={mode.accountId}
                       type="button"
                       title="Allow or stop money commands through the terminal UI"
-                      className="rounded border border-border/60 px-1 hover:bg-muted"
+                      className="rounded-control border border-outline px-1 hover:bg-muted"
                       onClick={() => void toggleUiMoney(token, mode)}
                     >
                       {mode.accountId}: {mode.mode}
@@ -1876,7 +1876,7 @@ export function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: bo
       {asking && (
         <form
           onSubmit={confirmUiMoney}
-          className="space-y-1 rounded-md border border-border/60 p-2"
+          className="space-y-1 rounded-control border border-outline p-2"
         >
           <p className="font-medium">
             Allow money commands on {asking.accountId}?
@@ -1889,7 +1889,7 @@ export function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: bo
               name="accountName"
               aria-label="Account name"
               placeholder="Account name"
-              className="flex-1 rounded-md border border-border bg-background px-2 py-1"
+              className="flex-1 rounded-control border border-outline bg-background px-2 py-1"
             />
             <input
               name="pin"
@@ -1897,7 +1897,7 @@ export function TokensTab({ baseUrl, unlocked }: { baseUrl: string; unlocked: bo
               type="password"
               inputMode="numeric"
               placeholder="PIN"
-              className="w-24 rounded-md border border-border bg-background px-2 py-1"
+              className="w-24 rounded-control border border-outline bg-background px-2 py-1"
             />
           </div>
           <div className="flex gap-2">
@@ -1995,7 +1995,7 @@ function NewTokenForm({
   }
 
   return (
-    <form onSubmit={submit} className="space-y-2 rounded-md border border-border/60 p-2">
+    <form onSubmit={submit} className="space-y-2 rounded-control border border-outline p-2">
       <label className="block font-medium" htmlFor="token-label">
         Label
       </label>
@@ -2003,7 +2003,7 @@ function NewTokenForm({
         id="token-label"
         value={label}
         onChange={(event) => setLabel(event.target.value)}
-        className="w-full rounded-md border border-border bg-background px-2 py-1"
+        className="w-full rounded-control border border-outline bg-background px-2 py-1"
       />
       <div className="flex gap-2">
         <div className="w-32">
@@ -2014,7 +2014,7 @@ function NewTokenForm({
             id="agent-kind"
             value={kind}
             onChange={(event) => setKind(event.target.value)}
-            className="w-full rounded-md border border-border bg-background px-2 py-1"
+            className="w-full rounded-control border border-outline bg-background px-2 py-1"
           >
             <option value="assistant">assistant</option>
             <option value="strategy">strategy</option>
@@ -2030,7 +2030,7 @@ function NewTokenForm({
             value={accounts}
             placeholder="empty means every account"
             onChange={(event) => setAccounts(event.target.value)}
-            className="w-full rounded-md border border-border bg-background px-2 py-1"
+            className="w-full rounded-control border border-outline bg-background px-2 py-1"
           />
         </div>
       </div>
@@ -2045,7 +2045,7 @@ function NewTokenForm({
             min="0"
             value={rateLimit}
             onChange={(event) => setRateLimit(event.target.value)}
-            className="w-full rounded-md border border-border bg-background px-2 py-1"
+            className="w-full rounded-control border border-outline bg-background px-2 py-1"
           />
         </div>
         <div className="w-32">
@@ -2058,7 +2058,7 @@ function NewTokenForm({
             min="0"
             value={dailyQuota}
             onChange={(event) => setDailyQuota(event.target.value)}
-            className="w-full rounded-md border border-border bg-background px-2 py-1"
+            className="w-full rounded-control border border-outline bg-background px-2 py-1"
           />
         </div>
         <p className="flex-1 self-end text-muted-foreground">0 means no limit.</p>
@@ -2089,7 +2089,7 @@ function NewTokenForm({
               min="0.01"
               value={maxLots}
               onChange={(event) => setMaxLots(event.target.value)}
-              className="w-full rounded-md border border-border bg-background px-2 py-1"
+              className="w-full rounded-control border border-outline bg-background px-2 py-1"
             />
           </div>
           <div className="flex-1">
@@ -2100,7 +2100,7 @@ function NewTokenForm({
               id="token-symbols"
               value={symbols}
               onChange={(event) => setSymbols(event.target.value)}
-              className="w-full rounded-md border border-border bg-background px-2 py-1"
+              className="w-full rounded-control border border-outline bg-background px-2 py-1"
             />
           </div>
         </div>
@@ -2116,7 +2116,7 @@ function NewTokenForm({
                 id="token-mode"
                 value={mode}
                 onChange={(event) => setMode(event.target.value)}
-                className="w-full rounded-md border border-border bg-background px-2 py-1"
+                className="w-full rounded-control border border-outline bg-background px-2 py-1"
               >
                 <option value="none">none (off)</option>
                 <option value="propose">propose</option>
@@ -2135,7 +2135,7 @@ function NewTokenForm({
                 min="0"
                 value={maxOpenLots}
                 onChange={(event) => setMaxOpenLots(event.target.value)}
-                className="w-full rounded-md border border-border bg-background px-2 py-1"
+                className="w-full rounded-control border border-outline bg-background px-2 py-1"
               />
             </div>
             <div className="w-28">
@@ -2149,7 +2149,7 @@ function NewTokenForm({
                 min="0"
                 value={maxLossPerDay}
                 onChange={(event) => setMaxLossPerDay(event.target.value)}
-                className="w-full rounded-md border border-border bg-background px-2 py-1"
+                className="w-full rounded-control border border-outline bg-background px-2 py-1"
               />
             </div>
             <div className="w-28">
@@ -2162,7 +2162,7 @@ function NewTokenForm({
                 min="0"
                 value={maxOrdersPerHour}
                 onChange={(event) => setMaxOrdersPerHour(event.target.value)}
-                className="w-full rounded-md border border-border bg-background px-2 py-1"
+                className="w-full rounded-control border border-outline bg-background px-2 py-1"
               />
             </div>
           </div>

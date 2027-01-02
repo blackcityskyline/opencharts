@@ -20,7 +20,7 @@ export function SendTradePrompt() {
         role="dialog"
         aria-label="Order preview"
         data-order-preview="chart"
-        className="w-[460px] max-w-[94vw] rounded border border-border bg-card p-4 text-[12px] text-foreground shadow-2xl"
+        className="w-[460px] max-w-[94vw] rounded-control border border-outline bg-card p-4 text-[12px] text-foreground shadow-2xl"
       >
         <h2 className="mb-2 text-sm">
           {side} {intent.type} {symbol}
@@ -35,7 +35,7 @@ export function SendTradePrompt() {
           </thead>
           <tbody>
             {legs.map((leg) => (
-              <tr key={leg.account} className="border-t border-border">
+              <tr key={leg.account} className="border-t border-outline">
                 <td className="py-1">{leg.label}</td>
                 <td className="py-1 text-right tabular-nums">
                   {leg.error ? "—" : leg.lots.toFixed(2)}
@@ -54,14 +54,14 @@ export function SendTradePrompt() {
         <div className="mt-3 flex justify-end gap-2">
           <button
             type="button"
-            className="rounded border border-border px-3 py-1"
+            className="rounded-control border border-outline px-3 py-1"
             onClick={cancelSend}
           >
             Cancel
           </button>
           <button
             type="button"
-            className="rounded border border-primary bg-primary/10 px-3 py-1"
+            className="rounded-control border border-outline bg-primary/10 px-3 py-1"
             onClick={() => void confirmSend()}
           >
             Confirm {legs.length === 1 ? "" : `${legs.length} orders`}

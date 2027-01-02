@@ -11,7 +11,7 @@ function NetworkPill() {
   const network = useHlSession((s) => s.network);
   if (network === "mainnet") return null;
   return (
-    <span className="rounded border border-amber-500/60 px-1.5 text-[10px] font-semibold uppercase leading-4 text-amber-500">
+    <span className="rounded-control border border-outline px-1.5 text-[10px] font-semibold uppercase leading-4 text-amber-500">
       {network}
     </span>
   );
@@ -25,7 +25,7 @@ export function FeeMessageBanner() {
     <div
       role="status"
       data-testid="fee-banner"
-      className="border-b border-border bg-secondary/70 px-3 py-1 text-center text-xs text-foreground"
+      className="border-b border-outline bg-secondary/70 px-3 py-1 text-center text-xs text-foreground"
     >
       {message}
     </div>
@@ -37,7 +37,7 @@ export function TopBar() {
   const openDeposit = useHlUi((s) => s.openDeposit);
   return (
     <header
-      className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-3 py-1.5"
+      className="flex shrink-0 items-center justify-between gap-2 border-b border-outline bg-card px-3 py-1.5"
       data-testid="hl-topbar"
     >
       <div className="flex items-center gap-2 text-sm font-semibold">
@@ -48,7 +48,7 @@ export function TopBar() {
         {address && <AccountBadge className="text-xs md:hidden" />}
         {address && (
           <Button size="sm" variant="outline" onClick={openDeposit}>
-            <Landmark className="mr-1 h-3 w-3" aria-hidden />
+            <Landmark className="mr-1 icon-xs" aria-hidden />
             Deposit
           </Button>
         )}

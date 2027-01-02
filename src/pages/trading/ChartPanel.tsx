@@ -1178,7 +1178,7 @@ export function ChartLegendHeader({
                 : "text-muted-foreground hover:bg-secondary hover:text-foreground",
             )}
           >
-            <Newspaper className="h-3 w-3" />
+            <Newspaper className="icon-xs" />
             News
             <Settings2 className="h-2.5 w-2.5 opacity-60" />
           </button>
@@ -1276,11 +1276,11 @@ function ObjectTreeOverlay({
         title="Object tree (drawings)"
         onClick={onToggle}
         className={cn(
-          "absolute bottom-2 left-2 z-10 p-1.5 rounded-md border border-border bg-card/90 shadow",
+          "absolute bottom-2 left-2 z-10 p-1.5 rounded border border-outline bg-card/90 shadow",
           open ? "text-primary" : "text-muted-foreground hover:text-foreground",
         )}
       >
-        <ListTree className="h-3.5 w-3.5" />
+        <ListTree className="icon-sm" />
       </button>
       {open && (
         <Suspense fallback={null}>
@@ -2903,7 +2903,7 @@ export function ChartPanel({
             data-compare-symbol
             value={compareSymbol}
             onChange={(event) => setCompareSymbol(event.target.value)}
-            className="pointer-events-auto max-w-[110px] rounded border border-border bg-card/90 px-1.5 py-0.5 text-[10px] text-foreground"
+            className="pointer-events-auto max-w-[110px] rounded border border-outline bg-card/90 px-1.5 py-0.5 text-[10px] text-foreground"
           >
             <option value="">Compare…</option>
             {compareSymbols
@@ -2970,8 +2970,8 @@ export function ChartPanel({
             className={cn(
               "px-2 py-1 rounded text-[11px] font-mono font-bold shadow-lg border",
               dragPrice.field === "TP"
-                ? "bg-success/20 text-success border-success/40"
-                : "bg-destructive/20 text-destructive border-destructive/40",
+                ? "bg-success/20 text-success border-outline"
+                : "bg-destructive/20 text-destructive border-outline",
             )}
           >
             {dragPrice.field} → {dragPrice.price.toFixed(pipDigits)}

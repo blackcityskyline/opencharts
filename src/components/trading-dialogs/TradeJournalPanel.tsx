@@ -155,9 +155,9 @@ export function TradeJournalPanel({
 
   return (
     <div className="flex flex-col h-full">
-      <div className="flex items-center justify-between px-3 py-2 border-b border-border bg-secondary">
+      <div className="flex items-center justify-between px-3 py-2 border-b border-outline bg-secondary">
         <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
-          <BookOpen className="h-3 w-3" />
+          <BookOpen className="icon-xs" />
           Trade Journal
         </h3>
         <button
@@ -165,14 +165,14 @@ export function TradeJournalPanel({
             resetForm();
             setShowForm(true);
           }}
-          className="flex items-center gap-1 px-2 py-0.5 text-[10px] rounded bg-primary/10 text-primary hover:bg-primary/20"
+          className="flex items-center gap-1 px-2 py-0.5 text-[10px] rounded-control bg-primary/10 text-primary hover:bg-primary/20"
         >
-          <Plus className="h-3 w-3" /> New
+          <Plus className="icon-xs" /> New
         </button>
       </div>
 
       {showForm && (
-        <div className="px-3 py-2 border-b border-border/50 bg-secondary/30 space-y-2 text-xs">
+        <div className="px-3 py-2 border-b border-outline bg-secondary/30 space-y-2 text-xs">
           {!editingId && (
             <>
               <div className="grid grid-cols-3 gap-1">
@@ -238,9 +238,9 @@ export function TradeJournalPanel({
                   key={em}
                   onClick={() => setEmotion(emotion === em ? "" : em)}
                   className={cn(
-                    "px-1.5 py-0.5 rounded text-[10px] border border-border",
+                    "px-1.5 py-0.5 rounded-control text-[10px] border border-outline",
                     emotion === em
-                      ? "bg-primary text-primary-foreground border-primary"
+                      ? "bg-primary text-primary-foreground border-outline"
                       : "hover:bg-secondary",
                   )}
                 >
@@ -261,7 +261,7 @@ export function TradeJournalPanel({
                     r <= rating ? "text-yellow-400" : "text-muted-foreground/30",
                   )}
                 >
-                  <Star className="h-3.5 w-3.5" fill={r <= rating ? "currentColor" : "none"} />
+                  <Star className="icon-sm" fill={r <= rating ? "currentColor" : "none"} />
                 </button>
               ))}
             </div>
@@ -336,7 +336,7 @@ export function TradeJournalPanel({
                       </span>
                     )}
                     {entry.emotion && (
-                      <span className="px-1 py-0.5 rounded bg-accent/10 text-accent text-[9px]">
+                      <span className="px-1 py-0.5 rounded-control bg-accent/10 text-accent text-[9px]">
                         {entry.emotion}
                       </span>
                     )}
@@ -349,15 +349,15 @@ export function TradeJournalPanel({
                   <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                     <button
                       onClick={() => startEdit(entry)}
-                      className="p-0.5 rounded hover:bg-secondary"
+                      className="p-0.5 rounded-control hover:bg-secondary"
                     >
-                      <Pencil className="h-3 w-3 text-muted-foreground" />
+                      <Pencil className="icon-xs text-muted-foreground" />
                     </button>
                     <button
                       onClick={() => onDeleteEntry(entry.id)}
-                      className="p-0.5 rounded hover:bg-destructive/20"
+                      className="p-0.5 rounded-control hover:bg-destructive/20"
                     >
-                      <Trash2 className="h-3 w-3 text-destructive" />
+                      <Trash2 className="icon-xs text-destructive" />
                     </button>
                   </div>
                 </div>
@@ -366,7 +366,7 @@ export function TradeJournalPanel({
                     {entry.tags.map((tag) => (
                       <span
                         key={tag}
-                        className="px-1 py-0.5 rounded bg-secondary text-[9px] text-muted-foreground"
+                        className="px-1 py-0.5 rounded-control bg-secondary text-[9px] text-muted-foreground"
                       >
                         {tag}
                       </span>

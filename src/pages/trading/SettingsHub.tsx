@@ -83,22 +83,22 @@ const SECTION_LABELS: Record<SettingsSection, string> = {
 };
 
 const SECTION_ICONS: Record<SettingsSection, ReactNode> = {
-  appearance: <CandlestickChart className="h-3.5 w-3.5" />,
-  colors: <Palette className="h-3.5 w-3.5" />,
-  trading: <Crosshair className="h-3.5 w-3.5" />,
-  events: <Newspaper className="h-3.5 w-3.5" />,
-  calendar: <CalendarDays className="h-3.5 w-3.5" />,
-  challenge: <Target className="h-3.5 w-3.5" />,
-  data: <Database className="h-3.5 w-3.5" />,
-  sources: <Plug className="h-3.5 w-3.5" />,
-  journal: <Camera className="h-3.5 w-3.5" />,
-  strategy: <ScrollText className="h-3.5 w-3.5" />,
-  account: <User className="h-3.5 w-3.5" />,
-  accounts: <Layers className="h-3.5 w-3.5" />,
-  tokens: <KeyRound className="h-3.5 w-3.5" />,
-  drafts: <ScrollText className="h-3.5 w-3.5" />,
-  scripts: <Settings className="h-3.5 w-3.5" />,
-  about: <Info className="h-3.5 w-3.5" />,
+  appearance: <CandlestickChart className="icon-sm" />,
+  colors: <Palette className="icon-sm" />,
+  trading: <Crosshair className="icon-sm" />,
+  events: <Newspaper className="icon-sm" />,
+  calendar: <CalendarDays className="icon-sm" />,
+  challenge: <Target className="icon-sm" />,
+  data: <Database className="icon-sm" />,
+  sources: <Plug className="icon-sm" />,
+  journal: <Camera className="icon-sm" />,
+  strategy: <ScrollText className="icon-sm" />,
+  account: <User className="icon-sm" />,
+  accounts: <Layers className="icon-sm" />,
+  tokens: <KeyRound className="icon-sm" />,
+  drafts: <ScrollText className="icon-sm" />,
+  scripts: <Settings className="icon-sm" />,
+  about: <Info className="icon-sm" />,
 };
 
 const GROUPS: Array<{ title: string; sections: SettingsSection[] }> = [
@@ -264,12 +264,12 @@ export function SettingsHub({
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-hub-title"
-        className="flex h-[620px] w-[900px] max-h-[90vh] max-w-[94vw] flex-col overflow-hidden rounded-lg border border-border bg-card text-foreground shadow-2xl max-sm:h-screen max-sm:w-screen max-sm:max-h-none max-sm:max-w-none max-sm:rounded-none"
+        className="flex h-[620px] w-[900px] max-h-[90vh] max-w-[94vw] flex-col overflow-hidden rounded-panel border border-outline bg-card text-foreground shadow-2xl max-sm:h-screen max-sm:w-screen max-sm:max-h-none max-sm:max-w-none "
         onClick={(event) => event.stopPropagation()}
       >
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-3">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-outline px-4 py-3">
           <div className="flex min-w-0 items-center gap-2">
-            <Settings className="h-4 w-4 text-muted-foreground" />
+            <Settings className="icon-md text-muted-foreground" />
             <h2 id="settings-hub-title" className="text-sm font-semibold">
               Settings
             </h2>
@@ -278,16 +278,16 @@ export function SettingsHub({
             type="button"
             aria-label="Close"
             onClick={onClose}
-            className="rounded-md p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
+            className="rounded-control p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
           >
-            <X className="h-4 w-4" />
+            <X className="icon-md" />
           </button>
         </div>
 
         <div className="flex min-h-0 flex-1">
           <nav
             aria-label="Settings sections"
-            className="w-52 shrink-0 overflow-y-auto border-r border-border px-2 py-3"
+            className="w-52 shrink-0 overflow-y-auto border-r border-outline px-2 py-3"
           >
             {GROUPS.map((group) => {
               const sections = group.sections.filter(visible);
@@ -304,7 +304,7 @@ export function SettingsHub({
                       aria-current={section === id ? "page" : undefined}
                       onClick={() => setSection(id)}
                       className={cn(
-                        "flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs transition-colors",
+                        "flex w-full items-center gap-2 rounded-control px-2.5 py-1.5 text-left text-xs transition-colors",
                         section === id
                           ? "bg-primary/15 text-primary"
                           : "text-muted-foreground hover:bg-secondary hover:text-foreground",
@@ -323,7 +323,7 @@ export function SettingsHub({
                 aria-current={section === "about" ? "page" : undefined}
                 onClick={() => setSection("about")}
                 className={cn(
-                  "flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-left text-xs transition-colors",
+                  "flex w-full items-center gap-2 rounded-control px-2.5 py-1.5 text-left text-xs transition-colors",
                   section === "about"
                     ? "bg-primary/15 text-primary"
                     : "text-muted-foreground hover:bg-secondary hover:text-foreground",
@@ -347,7 +347,7 @@ export function SettingsHub({
                     <button
                       type="button"
                       onClick={() => void (onSignOut ? onSignOut() : signOut())}
-                      className="rounded-md border border-border px-2 py-1 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
+                      className="rounded-control border border-outline px-2 py-1 text-xs text-muted-foreground hover:bg-secondary hover:text-foreground"
                     >
                       Sign out
                     </button>
@@ -391,13 +391,13 @@ export function SettingsHub({
         </div>
 
         {resetPayload && (
-          <div className="flex shrink-0 items-center justify-between border-t border-border px-4 py-2">
+          <div className="flex shrink-0 items-center justify-between border-t border-outline px-4 py-2">
             <button
               type="button"
               onClick={() => updateChartPreferences(resetPayload)}
               className="flex items-center gap-1.5 text-[11px] text-muted-foreground hover:text-foreground"
             >
-              <RotateCcw className="h-3 w-3" />
+              <RotateCcw className="icon-xs" />
               Reset to defaults
             </button>
           </div>

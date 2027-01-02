@@ -24,7 +24,7 @@ export interface DepositPanelProps {
   hip3Dexes?: { name: string; collateral?: string }[];
 }
 
-const inputCls = "h-8 w-full rounded-md border border-border bg-background px-2 text-xs font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+const inputCls = "h-8 w-full rounded-control border border-outline bg-background px-2 text-xs font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 function Msg({ kind, children }: { kind: "error" | "ok"; children: React.ReactNode }) {
   return (
@@ -97,14 +97,14 @@ export function DepositPanel({ hip3Dexes = [{ name: "xyz" }] }: DepositPanelProp
           Wallet balance on {chainName}: <span className="font-mono">{balance === null ? "…" : formatUnits(balance, USDC_DECIMALS)} USDC</span>. Funds are sent to the Hyperliquid bridge
           (<span className="font-mono">{BRIDGE_ADDRESS[network].slice(0, 8)}…</span>) and credited to this wallet in about a minute.
         </p>
-        <div className="mb-2 flex items-start gap-1 rounded border border-warning/50 bg-warning/10 p-2" role="note">
-          <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-warning" aria-hidden />
+        <div className="mb-2 flex items-start gap-1 rounded-control border border-outline bg-warning/10 p-2" role="note">
+          <AlertTriangle className="mt-0.5 icon-xs shrink-0 text-warning" aria-hidden />
           <span>Minimum deposit is {MIN_DEPOSIT_USDC} USDC. Anything smaller is not credited and is lost. Send native USDC on {chainName} only.</span>
         </div>
         <div className="flex gap-2">
           <input aria-label="Deposit amount in USDC" inputMode="decimal" className={inputCls} value={amount} onChange={(e) => setAmount(e.target.value)} placeholder={`${MIN_DEPOSIT_USDC}.00`} />
           <Button size="sm" disabled={busy !== null || !dCheck.ok} onClick={() => dCheck.ok && setConfirm({ owner: `${network}:${address}`, kind: "deposit", text: `Send ${dCheck.amountStr} USDC from ${address} to the Hyperliquid bridge ${BRIDGE_ADDRESS[network]} on ${chainName}. This is an on-chain transaction: your wallet will show it and you pay Arbitrum gas (ETH).`, go: async () => `Deposit sent (tx ${(await depositUsdc(amount)).slice(0, 10)}…). It will appear in your account shortly.` })}>
-            {busy === "deposit" && <Loader2 className="mr-1 h-3 w-3 animate-spin" aria-hidden />}Deposit
+            {busy === "deposit" && <Loader2 className="mr-1 icon-xs animate-spin" aria-hidden />}Deposit
           </Button>
         </div>
         {amount !== "" && !dCheck.ok && <p className="mt-1 text-sell" role="alert">{dCheck.error}</p>}
@@ -129,7 +129,7 @@ export function DepositPanel({ hip3Dexes = [{ name: "xyz" }] }: DepositPanelProp
               </select>
               <input aria-label="Transfer amount in USDC" inputMode="decimal" className={inputCls + " w-24"} value={mAmount} onChange={(e) => setMAmount(e.target.value)} placeholder="0.00" />
               <Button size="sm" variant="secondary" disabled={busy !== null || nonUsdc || !mCheck.ok} onClick={() => mCheck.ok && setConfirm({ owner: `${network}:${address}`, kind: "move", text: `Move ${mCheck.amountStr} USDC ${dir === "in" ? `from core perps to ${dex}` : `from ${dex} to core perps`} inside your Hyperliquid account. Your wallet will ask you to sign this request (no gas).`, go: async () => { await moveUsdc(dir === "in" ? "" : dex, dir === "in" ? dex : "", mAmount, dir === "in" && summary ? { available: summary.freeMargin } : {}); return "Transfer complete."; } })}>
-                {busy === "move" && <Loader2 className="mr-1 h-3 w-3 animate-spin" aria-hidden />}Move
+                {busy === "move" && <Loader2 className="mr-1 icon-xs animate-spin" aria-hidden />}Move
               </Button>
             </div>
             {mAmount !== "" && !mCheck.ok && <p className="mt-1 text-sell" role="alert">{mCheck.error}</p>}
@@ -146,14 +146,14 @@ export function DepositPanel({ hip3Dexes = [{ name: "xyz" }] }: DepositPanelProp
         <div className="flex gap-2">
           <input aria-label="Withdraw amount in USDC" inputMode="decimal" className={inputCls} value={wAmount} onChange={(e) => setWAmount(e.target.value)} placeholder="0.00" />
           <Button size="sm" variant="secondary" disabled={busy !== null || !wCheck.ok} onClick={() => wCheck.ok && setConfirm({ owner: `${network}:${address}`, kind: "withdraw", text: `Withdraw ${wCheck.amountStr} USDC from Hyperliquid to your own wallet ${address} on ${chainName}. Hyperliquid charges a ${WITHDRAW_FEE_USDC} USDC fee. Your wallet will ask you to sign this request (no gas).`, go: async () => { await withdrawUsdc(wAmount, summary?.freeMargin ?? 0); return "Withdrawal requested."; } })}>
-            {busy === "withdraw" && <Loader2 className="mr-1 h-3 w-3 animate-spin" aria-hidden />}Withdraw
+            {busy === "withdraw" && <Loader2 className="mr-1 icon-xs animate-spin" aria-hidden />}Withdraw
           </Button>
         </div>
         {wAmount !== "" && !wCheck.ok && <p className="mt-1 text-sell" role="alert">{wCheck.error}</p>}
       </section>
 
       {confirm && (
-        <div role="group" aria-label="Confirm action" className="space-y-2 rounded border border-primary/50 bg-primary/5 p-2">
+        <div role="group" aria-label="Confirm action" className="space-y-2 rounded-control border border-outline bg-primary/5 p-2">
           <p>{confirm.text}</p>
           <div className="flex gap-2">
             <Button size="sm" disabled={busy !== null} onClick={() => void run(confirm.kind, confirm.go)}>

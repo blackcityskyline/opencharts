@@ -190,7 +190,7 @@ function CellView({
       onWheel={() => onUserInput(cell.id)}
     >
       {multi && !primary && (
-        <div className="absolute right-1 top-1 z-10 flex items-center gap-1 rounded bg-card/85 px-1 py-0.5 text-[10px] backdrop-blur-sm">
+        <div className="absolute right-1 top-1 z-10 flex items-center gap-1 rounded-control bg-card/85 px-1 py-0.5 text-[10px] backdrop-blur-sm">
           {/* A control whose change the sync switch immediately overrides is a
               lie, so it goes away while that switch is on. */}
           {!sync.symbol && (

@@ -148,7 +148,7 @@ function DropdownShell({
           }
         }}
         className={cn(
-          "flex min-h-7 items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors",
+          "flex min-h-7 items-center gap-1 rounded-control px-2 py-1 text-xs font-medium transition-colors",
           open
             ? "bg-secondary text-foreground"
             : "text-muted-foreground hover:bg-secondary/80 hover:text-foreground",
@@ -178,7 +178,7 @@ function DropdownShell({
             }
           }}
           className={cn(
-            "absolute top-full z-[90] mt-1 max-h-[75vh] min-w-56 overflow-y-auto rounded-lg border border-border bg-card py-1 text-xs shadow-2xl",
+            "absolute top-full z-[90] mt-1 max-h-[75vh] min-w-56 overflow-y-auto rounded-panel border border-outline bg-card py-1 text-xs shadow-2xl",
             align === "right" ? "right-0" : "left-0",
             menuClassName,
           )}
@@ -236,17 +236,17 @@ function AccountMenu({
       trigger={
         <span
           aria-hidden="true"
-          className="flex h-6 w-6 items-center justify-center rounded-full bg-secondary text-[11px] font-semibold text-foreground"
+          className="flex h-6 w-6 items-center justify-center rounded-pill bg-secondary text-[11px] font-semibold text-foreground"
         >
           {initial}
         </span>
       }
-      triggerClassName="rounded-full p-0.5"
+      triggerClassName="rounded-pill p-0.5"
       menuClassName="w-72"
     >
       {(close) => (
         <>
-          <div className="border-b border-border px-3 py-2">
+          <div className="border-b border-outline px-3 py-2">
             <div className="truncate text-xs font-semibold text-foreground">{name}</div>
             <div className="text-[11px] text-muted-foreground">{sessionLabel(auth)}</div>
           </div>
@@ -261,7 +261,7 @@ function AccountMenu({
               }}
               className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-secondary"
             >
-              <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <Icon className="icon-sm shrink-0" aria-hidden="true" />
               <span className="flex-1 truncate">{label}</span>
             </button>
           ))}
@@ -274,10 +274,10 @@ function AccountMenu({
             }}
             className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-secondary"
           >
-            <Keyboard className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <Keyboard className="icon-sm shrink-0" aria-hidden="true" />
             <span className="flex-1 truncate">Keyboard shortcuts</span>
           </button>
-          <div className="my-1 border-t border-border" />
+          <div className="my-1 border-t border-outline" />
           <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
             Appearance
           </div>
@@ -291,7 +291,7 @@ function AccountMenu({
                 setModeState(next);
                 setAppMode(next);
               }}
-              className="rounded-md border border-border bg-secondary px-1.5 py-0.5 text-[11px] text-foreground"
+              className="rounded-control border border-outline bg-secondary px-1.5 py-0.5 text-[11px] text-foreground"
             >
               <option value="dark">Dark</option>
               <option value="light">Light</option>
@@ -304,7 +304,7 @@ function AccountMenu({
               aria-label="Color theme"
               value={themeId}
               onChange={(event) => updateChartPreferences({ themeId: event.target.value })}
-              className="rounded-md border border-border bg-secondary px-1.5 py-0.5 text-[11px] text-foreground"
+              className="rounded-control border border-outline bg-secondary px-1.5 py-0.5 text-[11px] text-foreground"
             >
               <option value="">Match app</option>
               {Object.values(CHART_THEMES).map((theme) => (
@@ -314,7 +314,7 @@ function AccountMenu({
               ))}
             </select>
           </label>
-          <div className="my-1 border-t border-border" />
+          <div className="my-1 border-t border-outline" />
           <button
             type="button"
             role="menuitem"
@@ -324,7 +324,7 @@ function AccountMenu({
             }}
             className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-secondary"
           >
-            <LogOut className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <LogOut className="icon-sm shrink-0" aria-hidden="true" />
             <span className="flex-1 truncate">Sign out</span>
           </button>
         </>
@@ -359,7 +359,7 @@ function WorkspaceMenu({
     <DropdownShell
       label="Workspace"
       menuLabel="Workspace"
-      trigger={<ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />}
+      trigger={<ChevronDown className="icon-sm" aria-hidden="true" />}
       triggerClassName="px-1.5"
     >
       {(close) => (
@@ -372,7 +372,7 @@ function WorkspaceMenu({
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 placeholder="Search layouts"
-                className="w-full rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-primary"
+                className="w-full rounded-control border border-outline bg-background px-2 py-1 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-primary"
               />
             </div>
           ) : (
@@ -392,10 +392,10 @@ function WorkspaceMenu({
                   }}
                   className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-secondary"
                 >
-                  <Layers className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <Layers className="icon-sm shrink-0 text-muted-foreground" aria-hidden="true" />
                   <span className="flex-1 truncate">{name}</span>
                   {name === activeLayout && (
-                    <span className="h-1.5 w-1.5 rounded-full bg-primary" aria-hidden="true" />
+                    <span className="h-1.5 w-1.5 rounded-pill bg-primary" aria-hidden="true" />
                   )}
                 </button>
               ))}
@@ -413,11 +413,11 @@ function WorkspaceMenu({
                   }}
                   className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-secondary"
                 >
-                  <Clock className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <Clock className="icon-sm shrink-0 text-muted-foreground" aria-hidden="true" />
                   <span className="flex-1 truncate">{name}</span>
                 </button>
               ))}
-              <div className="my-1 border-t border-border" />
+              <div className="my-1 border-t border-outline" />
               <button
                 type="button"
                 role="menuitem"
@@ -427,7 +427,7 @@ function WorkspaceMenu({
                 }}
                 className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-secondary"
               >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <Plus className="icon-sm" aria-hidden="true" />
                 <span className="flex-1">New layout</span>
               </button>
               <button
@@ -436,7 +436,7 @@ function WorkspaceMenu({
                 onClick={() => setSearching(true)}
                 className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-secondary"
               >
-                <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                <Search className="icon-sm" aria-hidden="true" />
                 <span className="flex-1">Open layout</span>
               </button>
             </>
@@ -458,13 +458,13 @@ function WorkspaceMenu({
                       }}
                       className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-secondary"
                     >
-                      <Layers className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                      <Layers className="icon-sm shrink-0 text-muted-foreground" aria-hidden="true" />
                       <span className="flex-1 truncate">{name}</span>
                     </button>
                   ))
                 )}
               </div>
-              <div className="my-1 border-t border-border" />
+              <div className="my-1 border-t border-outline" />
               <button
                 type="button"
                 role="menuitem"
@@ -474,7 +474,7 @@ function WorkspaceMenu({
                 }}
                 className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-secondary"
               >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                <Plus className="icon-sm" aria-hidden="true" />
                 <span className="flex-1">New layout</span>
               </button>
             </>
@@ -527,7 +527,7 @@ export function TopBar({
     <>
       <div
         data-testid="topbar-row-1"
-        className="flex shrink-0 flex-nowrap items-center gap-1 overflow-hidden border-b border-border/40 bg-card px-2 py-1 text-xs"
+        className="flex shrink-0 flex-nowrap items-center gap-1 overflow-hidden border-b border-outline bg-card px-2 py-1 text-xs"
       >
         <WorkspaceMenu
           layouts={workspaceLayouts}
@@ -548,9 +548,9 @@ export function TopBar({
           aria-label="New tab"
           title="New tab"
           onClick={onNewTab}
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
         >
-          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+          <Plus className="icon-sm" aria-hidden="true" />
         </button>
         <div className="min-w-2 flex-1" />
         <button
@@ -558,9 +558,9 @@ export function TopBar({
           aria-label="Search"
           title="Search (Ctrl+K)"
           onClick={onOpenSearch}
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
         >
-          <Search className="h-3.5 w-3.5" aria-hidden="true" />
+          <Search className="icon-sm" aria-hidden="true" />
         </button>
         <TradingLockControl variant="panel" />
         <button
@@ -568,15 +568,15 @@ export function TopBar({
           aria-label="Notifications"
           title="Notifications"
           onClick={onOpenNotifications}
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-control text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
         >
-          <Bell className="h-3.5 w-3.5" aria-hidden="true" />
+          <Bell className="icon-sm" aria-hidden="true" />
         </button>
         <AccountMenu onOpenSettings={onOpenSettings} onSignOut={onSignOut} />
       </div>
       <div
         data-testid="topbar-row-2"
-        className="flex min-w-0 shrink-0 flex-nowrap items-center gap-1 overflow-hidden border-b border-border/40 bg-card px-2 py-1 text-xs"
+        className="flex min-w-0 shrink-0 flex-nowrap items-center gap-1 overflow-hidden border-b border-outline bg-card px-2 py-1 text-xs"
       >
         {modeSwitcher}
         {children}
